@@ -17,7 +17,8 @@
   html,body { margin:0; padding:0; background:var(--bg); color:var(--ink); font:500 16px/1.45 "Inter","Segoe UI",-apple-system,BlinkMacSystemFont,Roboto,Helvetica,Arial,sans-serif; -webkit-font-smoothing:antialiased; }
   button { font:inherit; cursor:pointer; }
   input,select,textarea { font:inherit; color:var(--ink); }
-  #app { max-width:1100px; margin:0 auto; padding-bottom:96px; }
+  #app { max-width:none; margin:0; padding-bottom:96px; }
+  @media (min-width:1100px) { #app { padding-left:16px; padding-right:16px; } }
   header { position:sticky; top:0; z-index:5; background:var(--navy); color:#fff; height:56px; padding:0 12px; padding-top:env(safe-area-inset-top); display:flex; gap:8px; align-items:center; box-shadow:0 2px 10px rgba(15,31,61,.25); }
   header .title { font-weight:800; font-size:18px; margin-right:auto; white-space:nowrap; letter-spacing:-.01em; }
   header .title:before { content:"▦"; color:#60a5fa; margin-right:6px; }
@@ -45,6 +46,8 @@
   nav .badge { position:absolute; top:0; left:calc(50% + 8px); background:var(--bad); color:#fff; border-radius:9px; font-size:11px; padding:0 6px; font-weight:800; }
   .list { padding:0 12px; display:grid; gap:10px; grid-template-columns:1fr; }
   @media (min-width:760px) { .list { grid-template-columns:1fr 1fr; } }
+  @media (min-width:1250px) { .list { grid-template-columns:repeat(3,1fr); } }
+  @media (min-width:1700px) { .list { grid-template-columns:repeat(4,1fr); } }
   .card { background:var(--card); border-radius:14px; padding:12px; display:flex; gap:12px; border:1px solid #e5e9f0; box-shadow:var(--shadow); cursor:pointer; }
   .card:active { background:#f8fafc; }
   .card .thumb { width:76px; height:76px; flex:none; border-radius:10px; background:#fff; border:1px solid #e5e9f0; display:flex; align-items:center; justify-content:center; color:#94a3b8; font-size:11px; overflow:hidden; text-align:center; }
@@ -71,6 +74,12 @@
   .grp.green { --pc:#15803d; --pbg:#f0fdf4; }
   .grp.orange { --pc:#c2410c; --pbg:#fff7ed; }
   .grp.blue { --pc:#1d4ed8; --pbg:#eff6ff; }
+  .dashbar { display:flex; gap:6px; padding:8px 10px 0; overflow-x:auto; scrollbar-width:none; }
+  .dashbar::-webkit-scrollbar { display:none; }
+  .dash { flex:1 0 auto; min-width:56px; border:1px solid var(--line); background:#fff; border-radius:10px; padding:5px 6px; display:flex; flex-direction:column; align-items:center; line-height:1.1; }
+  .dash b { font-size:17px; font-weight:800; color:var(--ink); }
+  .dash span { font-size:10.5px; color:var(--muted); font-weight:700; text-transform:uppercase; letter-spacing:.02em; }
+  .dash.hot { border-color:#dc2626; background:#fef2f2; } .dash.hot b { color:#b91c1c; }
   .grp.purple { --pc:#6d28d9; --pbg:#f5f3ff; }
   .chip.ship { background:#ede9fe; color:#5b21b6; }
   .btn.shipadd { background:#6d28d9; color:#fff; }
@@ -79,7 +88,7 @@
   .sectionhead .grow { flex:1; }
   /* sheets */
   .sheet { position:fixed; inset:0; background:rgba(15,23,42,.55); z-index:20; display:flex; justify-content:center; align-items:flex-end; }
-  .sheet .panel { background:var(--bg); width:100%; max-width:760px; max-height:94vh; overflow:auto; border-radius:18px 18px 0 0; padding-bottom:calc(20px + env(safe-area-inset-bottom)); }
+  .sheet .panel { background:var(--bg); width:100%; max-width:900px; max-height:94vh; overflow:auto; border-radius:18px 18px 0 0; padding-bottom:calc(20px + env(safe-area-inset-bottom)); }
   @media (min-width:760px) { .sheet { align-items:center; } .sheet .panel { border-radius:18px; } }
   .panel .top { position:sticky; top:0; background:var(--navy); color:#fff; display:flex; align-items:center; gap:8px; padding:14px; z-index:2; }
   .panel .top .h { font-weight:800; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -159,7 +168,7 @@
 /* ================================================================ state */
 var S = {
   tok: localStorage.getItem('lm_tok') || '', mustChange: false, tmpPw: '',
-  who: localStorage.getItem('lm_who') || '',
+  who: (localStorage.getItem('lm_who') === 'Aaron' ? 'Arun' : localStorage.getItem('lm_who')) || '',
   tab: 'inbound', q: '', board: null, loading: false, photoCache: {}, showShipped: false, showResolved: false,
   openRow: null, openBox: null
 };
@@ -175,7 +184,7 @@ function handleFail(msg) {
   else if (msg.indexOf('MUST_CHANGE') >= 0) { S.mustChange = true; render(); msg = 'Choose your own password first'; }
   return new Error(msg);
 }
-var WRITE_METHODS = ['receive', 'closeDelivery', 'reopenDelivery', 'setLabelled', 'saveProduct', 'setEan', 'addIssue', 'updateIssue',
+var WRITE_METHODS = ['addManual', 'removeManual', 'receive', 'correctReceived', 'closeDelivery', 'reopenDelivery', 'setLabelled', 'saveProduct', 'setEan', 'addIssue', 'updateIssue',
   'newBox', 'updateBox', 'deleteBox', 'addBoxLine', 'deleteBoxLine', 'setBoxShipped', 'hideRow', 'unhideRow'];
 function call(method, args) {
   args = args || {};
@@ -251,7 +260,7 @@ function imgHtml(r, cls) {
   setTimeout(function () { fillImage(id, r, cls === 'img'); }, 0);
   return '<div class="' + cls + '" id="' + id + '"><span>No photo</span></div>';
 }
-// Photo sources, tried in order: Aaron's own photo, a saved image link, Amazon's two public
+// Photo sources, tried in order: Arun's own photo, a saved image link, Amazon's two public
 // image services, then a one-off lookup of the Amazon page by the app server (saved for next time).
 var IMG_DONE = {}, IMG_WAIT = {}, IMG_LOOKUPS = 0, IMG_Q = Promise.resolve();
 try { var _saved = JSON.parse(localStorage.getItem('lm_imgs2') || '{}'); Object.keys(_saved).forEach(function (k) { IMG_DONE[k] = _saved[k]; }); } catch (e) {}
@@ -339,6 +348,20 @@ function uploadFiles(files, kind, asin) {
 }
 
 /* ================================================================ render: shell */
+function dashHtml() {
+  var rows = S.board.rows, today = new Date(), dd = ('0' + today.getDate()).slice(-2) + '/' + ('0' + (today.getMonth() + 1)).slice(-2) + '/' + today.getFullYear();
+  var iso = today.getFullYear() + '-' + ('0' + (today.getMonth() + 1)).slice(-2) + '-' + ('0' + today.getDate()).slice(-2);
+  var sum = function (f) { return rows.reduce(function (t, r) { return t + (f(r) || 0); }, 0); };
+  var inbound = sum(function (r) { return isInbound(r) ? r.outstanding : 0; });
+  var arrived = sum(function (r) { return (r.receipts || []).reduce(function (t, x) { var a = String(x.at || ''); return t + ((a.indexOf(dd) === 0 || a.indexOf(iso) === 0) ? Math.max(0, x.good) : 0); }, 0); });
+  var toLabel = sum(function (r) { return r.needLabels; });
+  var ready = sum(function (r) { return isReadyToPack(r) ? r.readyLoose : 0; });
+  var open = S.board.boxes.filter(function (b) { return b.status !== 'Shipped'; }).length;
+  var issues = S.board.issues.filter(function (i) { return i.status !== 'Resolved'; }).length;
+  var t = function (n, label, tab, cls) { return '<button class="dash' + (cls && n ? ' ' + cls : '') + '" onclick="S.tab=\'' + tab + '\';render();window.scrollTo(0,0)"><b>' + n + '</b><span>' + label + '</span></button>'; };
+  return '<div class="dashbar">' + t(inbound, 'ordered', 'inbound') + t(arrived, 'in today', 'inbound') + t(toLabel, 'to label', 'house', 'hot') +
+    t(ready, 'to box', 'house') + t(open, 'open boxes', 'boxes') + t(issues, 'issues', 'issues', 'hot') + '</div>';
+}
 function render() {
   var app = document.getElementById('app');
   if (!S.tok || !S.who) { app.innerHTML = loginHtml(); bindLogin(); renderNav(true); return; }
@@ -348,6 +371,7 @@ function render() {
     '<button class="btn small" onclick="loadBoard(false, true)">↻ Refresh</button><button class="btn small" title="Passwords and log out" onclick="openAccount()">🔒</button></header>' +
     '<div class="search"><input id="q" placeholder="Search name, ASIN, EAN, supplier…" value="' + esc(S.q) + '">' +
     '<button class="btn scan" onclick="openScanner()">▥ Scan</button></div>';
+  html += dashHtml();
   if (S.tab === 'inbound') html += inboundHtml();
   if (S.tab === 'house') html += houseHtml();
   if (S.tab === 'boxes') html += boxesHtml();
@@ -378,7 +402,7 @@ function isInbound(r) { return !r.closed && r.outstanding > 0; }
 function loginHtml() {
   return '<div class="login"><h1>Labelling Manager</h1><div class="meta" style="margin-bottom:14px">Inbound stock, labels and boxes for the SAS sheet.</div>' +
     '<div class="field"><label>Who are you?</label><div class="seg">' +
-    ['Billy', 'Aaron'].map(function (n) { return '<button data-who="' + n + '" class="' + (S.who === n ? 'on' : '') + '">' + n + '</button>'; }).join('') +
+    ['Billy', 'Arun'].map(function (n) { return '<button data-who="' + n + '" class="' + (S.who === n ? 'on' : '') + '">' + n + '</button>'; }).join('') +
     '</div></div>' + (!IN_GAS && !API_URL ? '<div class="field"><label>App link (from Billy)</label><input id="apiUrl" placeholder="https://script.google.com/macros/s/…/exec"></div>' : '') + '<div class="field"><label>Password</label><input id="pin" type="password" autocomplete="current-password" placeholder="Your password"></div>' +
     '<button class="btn primary" style="width:100%" id="go">Open</button></div>';
 }
@@ -386,7 +410,7 @@ function bindLogin() {
   document.querySelectorAll('[data-who]').forEach(function (b) { b.onclick = function () { S.who = b.dataset.who; document.querySelectorAll('[data-who]').forEach(function (x) { x.classList.toggle('on', x === b); }); }; });
   $('#go').onclick = function () {
     var pin = $('#pin').value;
-    if (!S.who) return toast('Pick Billy or Aaron', true);
+    if (!S.who) return toast('Pick Billy or Arun', true);
     if (!pin) return toast('Enter your password', true);
     var api = $('#apiUrl');
     if (api) { var u = api.value.trim(); if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec/.test(u)) return toast('Paste the app link that ends in /exec', true); API_URL = u; localStorage.setItem('lm_api', u); }
@@ -433,7 +457,7 @@ function openAccount() {
       '<br>Speed: ' + (S.lastLoad ? (S.lastLoad.ms / 1000).toFixed(1) + 's last load' + (S.lastLoad.cached ? ' (ready-made copy)' : S.lastLoad.serverMs != null ? ' (sheet read ' + (S.lastLoad.serverMs / 1000).toFixed(1) + 's)' : '') : '–') + ' · server ' + esc((S.lastLoad && S.lastLoad.version) || 'older version') +
       '<br>5 wrong tries locks that name for 15 minutes. Changing a password logs that person out on every device.</div></div>';
     h += '<div class="box"><h3>Change my password</h3>' + PW_TIP + pwFields('me', true) + '<button class="btn primary" id="meGo">Change my password</button></div>';
-    if (S.who === 'Billy') h += '<div class="box"><h3>Set Aaron\'s password</h3><div class="meta" style="margin-bottom:8px">Use this if Aaron forgets his. Tell him the new one in person.</div>' + pwFields('aa', true, 'Your (Billy\'s) password') + '<button class="btn" id="aaGo">Set Aaron\'s password</button></div>';
+    if (S.who === 'Billy') h += '<div class="box"><h3>Set Arun\'s password</h3><div class="meta" style="margin-bottom:8px">Use this if Arun forgets their password. Tell Arun the new one in person.</div>' + pwFields('aa', true, 'Your (Billy\'s) password') + '<button class="btn" id="aaGo">Set Arun\'s password</button></div>';
     h += '<div class="box"><h3>Log out</h3><div class="row"><button class="btn" id="loGo">Log out of this device</button>' +
       (S.who === 'Billy' ? '<button class="btn bad" id="loAll">Log everyone out everywhere</button>' : '') + '</div>' +
       (S.who === 'Billy' ? '<div class="meta" style="margin-top:6px">Use "everyone" if a phone or laptop is lost. Both of you will need to log in again.</div>' : '') + '</div>';
@@ -444,11 +468,11 @@ function openAccount() {
     };
     var aa = $('#aaGo'); if (aa) aa.onclick = function () {
       var n = readPw('aa'); if (!n) return;
-      run('changePassword', { who: 'Aaron', current: $('#aaCur').value, newPassword: n }, 'Aaron\'s password set. He\'ll need to log in again.').then(function () { openAccount(); });
+      run('changePassword', { who: 'Arun', current: $('#aaCur').value, newPassword: n }, 'Arun\'s password set. Arun will need to log in again.').then(function () { openAccount(); });
     };
     $('#loGo').onclick = function () { run('logout', {}).catch(function () {}).then(function () { localStorage.removeItem('lm_tok'); localStorage.removeItem('lm_board'); S.tok = ''; S.board = null; closeSheet(); render(); }); };
     var all = $('#loAll'); if (all) all.onclick = function () {
-      if (!confirm('Log Billy and Aaron out on every phone and laptop?')) return;
+      if (!confirm('Log Billy and Arun out on every phone and laptop?')) return;
       run('logout', { everyone: true }, 'Everyone logged out').then(function () { localStorage.removeItem('lm_tok'); localStorage.removeItem('lm_board'); S.tok = ''; S.board = null; closeSheet(); render(); });
     };
   }).catch(function (e) { toast(e.message, true); });
@@ -462,19 +486,23 @@ function rowCard(r, mode) {
     if (r.received || r.damaged) chips += '<span class="chip blue">Received ' + r.received + '</span>';
     chips += '<span class="chip warn">Waiting ' + r.outstanding + '</span>';
   } else {
-    if (r.loose) chips += '<span class="chip ok">' + r.loose + (r.labelled ? ' ready to box' : ' need labels') + '</span>';
-    chips += r.labelled ? '<span class="chip lblyes">✓ Labelled</span>' : '<span class="chip lblno">🏷 Add labels</span>';
+    if (r.readyLoose) chips += '<span class="chip ok">' + r.readyLoose + ' ready to box</span>';
+    if (r.needLabels) chips += '<span class="chip lblno">🏷 ' + r.needLabels + ' need labels</span>';
+    else if (r.received) chips += '<span class="chip lblyes">✓ Labelled</span>';
   }
+  if (r.manual) chips += '<span class="chip blue">✋ Added by hand</span>';
   if (r.damaged) chips += '<span class="chip bad">' + r.damaged + ' damaged</span>';
   if (r.packSize > 1) chips += '<span class="chip warn">Make packs of ' + r.packSize + '</span>';
   if (!r.fnsku) chips += '<span class="chip bad">No FNSKU</span>';
+  else if (!onAmazon(r)) chips += '<span class="chip bad">⛔ Not on Seller Central</span>';
+  if (isHazmat(r)) chips += '<span class="chip warn">⚠ Dangerous goods</span>';
   if (r.hasOpenIssue) chips += '<span class="chip bad">Issue</span>';
   return '<div class="card" onclick="openRow(' + r.row + ')">' + imgHtml(r, 'thumb') +
     '<div class="body"><div class="t">' + esc(r.title || '(no title)') + '</div>' +
     '<div class="meta">' + esc(r.asin) + (r.ean ? ' · EAN ' + esc(r.ean) : ' · no EAN') + '</div>' +
     '<div class="meta">' + esc(shortSupplier(r.supplier)) + (r.purchaseDate ? ' · ' + esc(r.purchaseDate) : '') + ' · row ' + r.row + '</div>' +
     '<div class="chips">' + chips + '</div>' +
-    (mode === 'house' && r.labelled && r.loose > 0 && r.boxedNotShipped > 0 ? '<div class="short">⚠ ' + r.loose + ' labelled unit' + (r.loose === 1 ? '' : 's') + ' not boxed yet</div>' : '') +
+    (mode === 'house' && r.readyLoose > 0 && r.boxedNotShipped > 0 ? '<div class="short">⚠ ' + r.readyLoose + ' labelled unit' + (r.readyLoose === 1 ? '' : 's') + ' still to box</div>' : '') +
     (mode === 'house' ? openBoxesFor(r.row).map(function (b) { return '<div class="inbox">📦 In ' + esc(b.name) + ' · ' + b.units + ' unit' + (b.units === 1 ? '' : 's') + ' · waiting for Shipped tick</div>'; }).join('') : '') +
     '</div></div>';
 }
@@ -494,7 +522,7 @@ function inboundHtml() {
   var rows = S.board.rows.filter(isInbound).filter(matchesQ).sort(sortRecent);
   var recent = rows.filter(function (r) { return r.ageDays < 0 || r.ageDays <= 21; });
   var old = rows.filter(function (r) { return r.ageDays > 21; });
-  var html = panelHtml('blue', '🚚', 'Coming to the house', nProducts(recent.length), 'Ordered in the last 3 weeks. Tap one when it arrives to receive it.',
+  var html = panelHtml('blue', '🚚', 'Ordered', nProducts(recent.length), 'Ordered in the last 3 weeks. Tap one when it arrives to receive it.',
     recent, 'inbound', 'Nothing on its way' + (S.q ? ' for “' + esc(S.q) + '”' : '') + '.');
   if (old.length) html += panelHtml('grey', '⏳', 'Ordered over 3 weeks ago – still coming?', nProducts(old.length),
     'If one of these is never arriving, open it, tick “Nothing else is coming” and save – it goes to Issues for a refund.', old, 'inbound', '');
@@ -513,13 +541,14 @@ function boxName(b) { var n = String((b && b.note) || '').trim(); return n || ('
 function isWaiting(r) { return r.loose > 0 || r.boxedNotShipped > 0; }
 function houseHtml() {
   var all = S.board.rows.filter(isWaiting).filter(matchesQ).sort(sortRecent);
-  var ready = all.filter(function (r) { return r.labelled || r.boxedNotShipped > 0; });
-  var todo = all.filter(function (r) { return !(r.labelled || r.boxedNotShipped > 0); });
-  var units = function (rows) { return rows.reduce(function (t, r) { return t + r.loose + r.boxedNotShipped; }, 0); };
-  var html = panelHtml('green', '✅', 'Waiting to dispatch', nProducts(ready.length) + ' · ' + units(ready) + ' units',
+  var ready = all.filter(function (r) { return r.readyLoose > 0 || r.boxedNotShipped > 0; });
+  var todo = all.filter(function (r) { return r.needLabels > 0; });
+  var units = function (rows, lab) { return rows.reduce(function (t, r) { return t + (lab ? r.needLabels : r.readyLoose + r.boxedNotShipped); }, 0); };
+  var html = '<div class="row" style="margin:0 0 12px"><button class="btn primary" id="manualAddBtn" onclick="openManualAdd()" style="width:100%">➕ Add stock by hand (not from a delivery)</button></div>';
+  html += panelHtml('green', '✅', 'Waiting to dispatch', nProducts(ready.length) + ' · ' + units(ready) + ' units',
     'Labelled and ready to go in a box. They leave this list when their box is ticked Shipped.', ready, 'house',
     'Nothing labelled and waiting. Received stock appears here once its labels are printed.');
-  html += panelHtml('orange', '🏷️', 'Labels still to print', nProducts(todo.length) + ' · ' + units(todo) + ' units',
+  html += panelHtml('orange', '🏷️', 'Labels still to print', nProducts(todo.length) + ' · ' + units(todo, true) + ' units',
     'Received at the house but not labelled yet. Print the labels and they move up to Waiting to dispatch.', todo, 'house',
     'Nothing waiting for labels.');
   return html;
@@ -554,14 +583,21 @@ function productHtml(r) {
 
   h += '<div class="box"><div class="stats">' +
     stat(r.qty, 'Ordered') + stat(r.received, 'Received OK') + stat(r.damaged, 'Damaged') +
-    stat(r.closed ? '–' : r.outstanding, r.closed ? 'Closed' : 'Still to come') + stat(r.loose, 'Loose at house') + stat(r.boxedNotShipped, 'In open boxes') + '</div></div>';
+    stat(r.closed ? '–' : r.outstanding, r.closed ? 'Closed' : 'Still to come') + stat(r.loose, 'Still to box') + stat(r.boxedNotShipped, 'In open boxes') + '</div></div>';
 
   if (r.packSize > 1) h += '<div class="notice warn"><b>' + packText(r) + '</b>' + (r.packNote ? '<br>' + esc(r.packNote) : '') +
     '<br>Ordered ' + r.qty + ' units = ' + (r.qty * r.packSize) + ' single items.</div>';
   else if (r.packNote) h += '<div class="notice blue">' + esc(r.packNote) + '</div>';
+  if (r.fnsku && !onAmazon(r)) h += '<div class="notice bad"><b>⛔ Not on your Seller Central inventory</b>' + (r.listing === 'deleted' ? ' (the Amazon listing was deleted)' : ' (no Amazon listing)') +
+    '.<br>Don\'t label or box it. Relist it on Amazon first, then set "Amazon listing" to Active in Product settings below.</div>';
+  if (isHazmat(r)) h += '<div class="notice warn"><b>⚠ Dangerous goods (hazmat)</b><br>Amazon classes this as: ' + esc(r.hazmat) + '. Check it is allowed in your shipment and pack it safely.</div>';
+  else if (r.hazmat) h += '<div class="meta" style="padding:0 14px 8px">Amazon dangerous goods status: ' + esc(r.hazmat) + '</div>';
 
   // Receive
-  if (!r.closed) {
+  if (r.manual) {
+    h += '<div class="notice blue"><b>✋ Added by hand</b> by ' + esc(String(r.supplier || '').replace('Added by hand by ', '')) + ' on ' + esc(r.purchaseDate) + ' (not from a SAS delivery, nothing is written to the SAS sheet).' +
+      (r.notes ? '<br>Note: ' + esc(r.notes) : '') + (r.packed ? '' : '<br><button class="btn small" id="manualRemove" style="margin-top:8px">🗑 Remove this stock</button>') + '</div>';
+  } else if (!r.closed) {
     var unitWord = r.packSize > 1 ? 'single items' : 'units';
     h += '<div class="box"><h3>Receive</h3>' +
       '<div class="row"><div class="field"><label>Good ' + unitWord + ' received now</label><input class="big" id="rcvGood" type="number" inputmode="numeric" min="0" placeholder="0"></div>' +
@@ -576,15 +612,24 @@ function productHtml(r) {
       : '<div class="notice ok">Receiving is closed for this line. <button class="btn small" id="reopen">Reopen</button></div>';
   }
 
+  // Fix a mistake in what was received
+  if (r.received || r.damaged || r.receipts.length) h += '<div class="box"><details id="fixBox"><summary style="font-weight:800;font-size:15px;cursor:pointer">✏️ Made a mistake? Correct the received numbers</summary>' +
+    '<div class="meta" style="margin:8px 0">Type the <b>correct totals</b> for this line (not just today\'s delivery). The SAS sheet is updated and the change is logged in the receiving history.</div>' +
+    '<div class="row"><div class="field"><label>Total received OK</label><input class="big" id="fixGood" type="number" inputmode="numeric" min="0" value="' + r.received + '"></div>' +
+    '<div class="field"><label>Total damaged</label><input class="big" id="fixDmg" type="number" inputmode="numeric" min="0" value="' + r.damaged + '"></div></div>' +
+    '<div class="field"><label>Why (optional)</label><input id="fixNote" placeholder="e.g. counted 12, it was really 10"></div>' +
+    '<button class="btn primary" style="width:100%" id="fixSave">Save correction</button></details></div>';
+
   // Labels
-  var defQty = r.loose || r.received || r.qty;
+  var defQty = r.needLabels || r.loose || r.received || r.qty;
   h += '<div class="box"><h3>FNSKU labels</h3>' +
     (r.fnsku ? '' : '<div class="notice bad" style="margin:0 0 10px">No FNSKU saved for this product yet. Find it in <a target="_blank" href="https://sellercentral.amazon.co.uk/myinventory/inventory?fulfilledBy=all&page=1&pageSize=25&searchField=all&searchTerm=' + esc(r.asin) + '">Seller Central inventory</a> (the X00… code) and paste it below.</div>') +
     '<div class="row"><div class="field"><label>FNSKU</label><input id="lblFnsku" value="' + esc(r.fnsku) + '" placeholder="X00…" style="text-transform:uppercase"></div>' +
     '<div class="field" style="max-width:120px"><label>How many</label><input id="lblQty" type="number" inputmode="numeric" min="1" value="' + defQty + '"></div></div>' +
     '<div class="preview" id="lblPreview"></div>' +
-    '<div class="row" style="margin-top:10px"><button class="btn primary" id="lblPrint">🖨 Print labels</button>' +
-    '<button class="btn ' + (r.labelled ? 'lblyes' : 'lblno') + '" id="lblDone">' + (r.labelled ? '✓ Labelled' : '🏷 Add labels') + '</button>' +
+    (r.needLabels ? '<div class="short" style="margin-top:8px">🏷 ' + r.needLabels + ' unit' + (r.needLabels === 1 ? '' : 's') + ' still need labels' + (r.labelledUnits ? ' (' + r.labelledUnits + ' already labelled)' : '') + '</div>' : '') +
+    '<div class="row" style="margin-top:10px"><button class="btn primary" id="lblPrint"' + (r.fnsku && !onAmazon(r) ? ' disabled title="Not on Seller Central"' : '') + '>🖨 Print labels</button>' +
+    '<button class="btn ' + (r.labelled ? 'lblyes' : 'lblno') + '" id="lblDone">' + (r.labelled ? '✓ Labelled' : '🏷 Add labels' + (r.needLabels ? ' (' + r.needLabels + ')' : '')) + '</button>' +
     '<a class="btn small" target="_blank" href="https://sellercentral.amazon.co.uk/myinventory/inventory?fulfilledBy=all&page=1&pageSize=25&searchField=all&searchTerm=' + esc(r.asin) + '">Seller Central ↗</a></div>' +
     '<div class="meta" style="margin-top:6px">Printer: Munbyn, paper size 51 × 25 mm, scale 100% (“Actual size”), margins none.</div></div>';
 
@@ -603,8 +648,11 @@ function productHtml(r) {
   // Settings + issue
   h += '<div class="box"><h3>Product settings</h3><div class="row">' +
     '<div class="field" style="max-width:150px"><label>Items per sellable unit</label><input id="setPack" type="number" min="1" value="' + r.packSize + '"></div>' +
-    '<div class="field"><label>Instructions for Aaron</label><input id="setNote" value="' + esc(r.packNote) + '" placeholder="e.g. Pack of 2: tape two tins together"></div></div>' +
+    '<div class="field"><label>Instructions for Arun</label><input id="setNote" value="' + esc(r.packNote) + '" placeholder="e.g. Pack of 2: tape two tins together"></div></div>' +
     '<div class="field"><label>Amazon SKU (for the shipment file)</label><input id="setSku" value="' + esc(r.sku || '') + '" placeholder="e.g. SF-ABC123-XYZ"></div>' +
+    '<div class="row"><div class="field"><label>Amazon listing</label><select id="setListing">' +
+    [['active', 'Active on Seller Central'], ['deleted', 'Deleted – don\'t box'], ['none', 'Not listed – don\'t box'], ['', 'Not checked']].map(function (o) { return '<option value="' + o[0] + '"' + ((r.listing || '') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></div></div>' +
+    '<label style="display:flex;gap:10px;align-items:center;margin:4px 0 12px;font-size:15px"><input type="checkbox" id="setExp" style="width:20px;height:20px"' + (r.expiryRequired ? ' checked' : '') + '> Amazon needs an expiry date for this product</label>' +
     '<button class="btn" id="setSave">Save settings</button></div>';
   h += '<div class="box"><h3>Not sending to Amazon</h3><div class="meta" style="margin-bottom:8px">Hides this product from the app. The row stays on the SAS sheet. You can undo it from the Issues tab.</div><div class="row">' +
     ['eBay', 'FBM', 'Refunded', 'Written off'].map(function (x) { return '<button class="btn small" data-hide="' + x + '">' + x + '</button>'; }).join('') + '</div></div>';
@@ -648,6 +696,11 @@ function bindProduct(r) {
       p.then(function () { loadBoard(true); }).catch(function () { $('#rcvSave').disabled = false; });
     };
   }
+  var mrm = $('#manualRemove');
+  if (mrm) mrm.onclick = function () {
+    if (!confirm('Remove these ' + r.received + ' hand-added units from the app?')) return;
+    run('removeManual', { row: r.row }, 'Removed').then(function () { closeSheet(); render(); });
+  };
   var reopen = $('#reopen'); if (reopen) reopen.onclick = function () { run('reopenDelivery', { row: r.row }, 'Reopened').then(function () { loadBoard(true); }); };
 
   var fn = $('#lblFnsku'), qty = $('#lblQty');
@@ -668,8 +721,15 @@ function bindProduct(r) {
   };
   $('#lblDone').onclick = function () { (r.labelled && !confirm('Mark this as NOT labelled again?') ? Promise.resolve() : run('setLabelled', { row: r.row, asin: r.asin, value: !r.labelled }, r.labelled ? 'Changed back to Add labels' : 'Labelled ✓')).then(function () { loadBoard(true); }); };
 
+  if ($('#fixSave')) $('#fixSave').onclick = function () {
+    var g = $('#fixGood').value, d = $('#fixDmg').value;
+    if (g === '' || Number(g) < 0 || Number(d) < 0) return toast('Enter the correct totals', true);
+    if (Number(g) === r.received && Number(d || 0) === r.damaged) return toast('Nothing has changed');
+    if (!confirm('Change received OK from ' + r.received + ' to ' + Number(g) + ' and damaged from ' + r.damaged + ' to ' + Number(d || 0) + '?')) return;
+    run('correctReceived', { row: r.row, asin: r.asin, received: g, damaged: d || 0, note: $('#fixNote').value, by: S.who }, 'Corrected. SAS sheet updated.').then(function () { loadBoard(true); });
+  };
   $('#setSave').onclick = function () {
-    run('saveProduct', { asin: r.asin, fnsku: (fn.value || '').trim().toUpperCase(), packSize: $('#setPack').value, packNote: $('#setNote').value, sku: $('#setSku').value, by: S.who }, 'Saved').then(function () { loadBoard(true); });
+    run('saveProduct', { asin: r.asin, fnsku: (fn.value || '').trim().toUpperCase(), packSize: $('#setPack').value, packNote: $('#setNote').value, sku: $('#setSku').value, listing: $('#setListing').value, expiryRequired: $('#setExp').checked, by: S.who }, 'Saved').then(function () { loadBoard(true); });
   };
   document.querySelectorAll('[data-hide]').forEach(function (b) {
     b.onclick = function () {
@@ -722,8 +782,9 @@ function printLabels(code, title, n) {
 
 /* ================================================================ scanner */
 var scanState = null;
-function openScanner(forBox) {
+function openScanner(forBox, forManual) {
   S.scanBox = typeof forBox === 'string' ? forBox : null;
+  S.scanManual = !!forManual;
   S.openRow = null; S.openBox = null;
   showSheet('<div class="top"><div class="h">Scan a barcode</div><button class="btn small" onclick="closeSheet()">✕</button></div>' +
     '<div class="box"><div class="scanframe" id="scanFrame"><video id="scanVideo" autoplay playsinline muted></video></div>' +
@@ -867,6 +928,7 @@ function onScanned(code) {
   stopScanner();
   if (navigator.vibrate) navigator.vibrate(80);
   if (S.scanBox) return scannedForBox(raw, isFnsku, d);
+  if (S.scanManual) { S.scanManual = false; return openManualAdd(raw); }
   var rows = isFnsku
     ? S.board.rows.filter(function (r) { return r.fnsku === raw || r.asin === raw; })
     : S.board.rows.filter(function (r) { return r.ean && digits(r.ean) === d; });
@@ -899,7 +961,7 @@ function scannedForBox(raw, isFnsku, d) {
   var all = isFnsku
     ? S.board.rows.filter(function (r) { return r.fnsku === raw || r.asin === raw; })
     : S.board.rows.filter(function (r) { return r.ean && digits(r.ean) === d; });
-  var ready = all.filter(isReadyToPack).sort(function (a, c) { return c.loose - a.loose; });
+  var ready = all.filter(isReadyToPack).sort(function (a, c) { return c.readyLoose - a.readyLoose; });
   if (ready.length) { S.boxPick = ready[0].row; toast('✓ ' + ready[0].title.slice(0, 40)); openBox(boxId); return; }
   var back = '<div class="row" style="padding:0 12px"><button class="btn primary" onclick="openScanner(\'' + boxId + '\')">Scan again</button><button class="btn" onclick="openBox(\'' + boxId + '\')">Back to ' + esc(boxName(b)) + '</button></div>';
   var why;
@@ -908,7 +970,7 @@ function scannedForBox(raw, isFnsku, d) {
   } else {
     var r = all.sort(function (a, c) { return c.received - a.received; })[0];
     why = '<b>' + esc(r.title) + '</b> is not ready to pack: ' +
-      (r.loose <= 0 ? (r.received ? 'everything received is already boxed or shipped.' : 'it has not been received yet.') : 'its labels are not marked as done. Open the product and tap "Mark labels on" first.');
+      (!onAmazon(r) ? 'it is not on your Seller Central inventory, so it can\'t go in a box.' : r.loose <= 0 ? (r.received ? 'everything received is already boxed or shipped.' : 'it has not been received yet.') : 'its labels are not done. Open the product, print the labels and tap "Add labels".');
     back += '<div class="row" style="padding:8px 12px 0"><button class="btn" onclick="openRow(' + r.row + ')">Open the product</button></div>';
   }
   showSheet('<div class="top"><div class="h">Can\'t add to the box</div><button class="btn small" onclick="closeSheet()">✕</button></div>' +
@@ -1057,30 +1119,35 @@ function openBox(id) {
   var h = '<div class="top"><div class="h">' + esc(boxName(b)) + '</div><button class="btn small" onclick="closeSheet()">✕</button></div>';
   h += '<div class="box"><h3>In this box</h3>' + (b.lines.length ? '<table class="sum"><tr><th>Product</th><th>Units</th><th>Expiry</th><th></th></tr>' +
     b.lines.map(function (l) {
-      var lr = rowBy(l.row), left = lr && lr.labelled ? lr.loose : 0;
+      var lr = rowBy(l.row), left = lr ? lr.readyLoose : 0;
       return '<tr><td>' + esc(l.title) + '<div class="meta">' + esc(l.fnsku || l.asin) + '</div>' +
-        (left && !shipped ? '<div class="short">⚠ ' + left + ' more labelled unit' + (left === 1 ? '' : 's') + ' not boxed yet</div>' : '') + '</td><td><b>' + l.units + '</b></td><td>' + esc(l.expiry || '–') + '</td><td>' +
+        (left && !shipped ? '<div class="short">⚠ ' + left + ' more labelled unit' + (left === 1 ? '' : 's') + ' still to box</div>' : '') + '</td><td><b>' + l.units + '</b></td><td>' + esc(l.expiry || '–') + '</td><td>' +
         (shipped ? '' : '<button class="btn small bad" onclick="delLine(\'' + l.id + '\')">✕</button>') + '</td></tr>';
     }).join('') + '</table>' : '<div class="meta">Empty.</div>') + '</div>';
   if (!shipped) {
     // Only stock that has been received AND marked as labelled is ready to go in a box.
     var loose = S.board.rows.filter(isReadyToPack).sort(function (a, b2) { return a.title.localeCompare(b2.title); });
-    var notLabelled = S.board.rows.filter(function (r) { return r.loose > 0 && !r.labelled; });
+    var notLabelled = S.board.rows.filter(function (r) { return r.needLabels > 0 || (r.readyLoose > 0 && !onAmazon(r)); });
     var pick = S.boxPick && loose.some(function (r) { return r.row === S.boxPick; }) ? S.boxPick : null;
     var picked = pick ? rowBy(pick) : null;
     h += '<div class="box"><h3>Add a product</h3>' +
       '<button class="btn primary" style="width:100%;padding:16px;margin-bottom:10px" onclick="openScanner(\'' + b.id + '\')">▥ Scan product (EAN or FNSKU label)</button>' +
-      (picked ? '<div class="should"><div class="n">' + picked.loose + '</div><div><b>' + esc(picked.title) + '</b><br>' + picked.loose + ' labelled unit' + (picked.loose === 1 ? '' : 's') + ' waiting – this many should go in boxes' +
+      (picked ? '<div class="should"><div class="n">' + picked.readyLoose + '</div><div><b>' + esc(picked.title) + '</b><br>' + picked.readyLoose + ' labelled unit' + (picked.readyLoose === 1 ? '' : 's') + ' waiting – this many should go in boxes' +
         (picked.boxedNotShipped ? ' (' + picked.boxedNotShipped + ' already in boxes)' : '') + (picked.packSize > 1 ? '<br>Each unit = a pack of ' + picked.packSize : '') + '</div></div>' : '') +
       (loose.length ? '<div class="field"><label>Or pick from the list (received and labelled only)</label><select id="blRow">' +
       (pick ? '' : '<option value="">– choose a product –</option>') +
-      loose.map(function (r) { return '<option value="' + r.row + '"' + (r.row === pick ? ' selected' : '') + '>' + esc(r.title.slice(0, 70)) + ' — ' + r.loose + ' ready</option>'; }).join('') + '</select></div>' +
-      '<div class="row"><div class="field" style="max-width:130px"><label>Units</label><input id="blUnits" class="big" type="number" inputmode="numeric" min="1" value="' + (picked ? picked.loose : '') + '"></div>' +
-      '<div class="field"><label>Expiry / best before (if dated)</label><input id="blExp" type="date"></div></div>' +
+      loose.map(function (r) { return '<option value="' + r.row + '"' + (r.row === pick ? ' selected' : '') + '>' + esc(r.title.slice(0, 70)) + ' — ' + r.readyLoose + ' ready</option>'; }).join('') + '</select></div>' +
+      '<div class="row"><div class="field" style="max-width:130px"><label>Units</label><input id="blUnits" class="big" type="number" inputmode="numeric" min="1" value="' + (picked ? picked.readyLoose : '') + '"></div>' +
+      '<div class="field"><label>Expiry / best before' + (picked && picked.expiryRequired ? ' <b style="color:var(--bad)">– Amazon needs this</b>' : ' (only if dated)') + '</label><input id="blExp" type="date"></div></div>' +
       '<div id="blCheck" style="margin:0 0 10px"></div><button class="btn primary" id="blAdd">Add to ' + esc(boxName(b)) + '</button>' : '<div class="meta">Nothing is ready to pack. Stock must be received and marked as labelled first.</div>') +
-      (notLabelled.length ? '<div class="meta" style="margin-top:10px">' + notLabelled.length + ' received product' + (notLabelled.length === 1 ? ' is' : 's are') + ' not in the list because the labels are not done yet (see To dispatch → Labels still to print).</div>' : '') + '</div>';
+      (notLabelled.length ? '<div class="meta" style="margin-top:10px">' + notLabelled.length + ' received product' + (notLabelled.length === 1 ? ' is' : 's are') + ' not in the list because their labels are not done yet or they are not on Seller Central (see To dispatch → Labels still to print).</div>' : '') + '</div>';
   }
-  h += '<div class="box"><h3>Weight and size</h3><div class="row">' +
+  var sizes = S.board.boxSizes || [];
+  h += '<div class="box"><h3>Weight and size</h3>' +
+    (shipped ? '' : '<div class="meta" style="margin-bottom:6px">Your box sizes – tap one to fill in the size:</div><div class="row" style="margin-bottom:10px">' +
+      sizes.map(function (z, i) { return '<button class="btn small" data-size="' + i + '">📦 ' + esc(z.name || (z.l + '×' + z.w + '×' + z.h)) + '<br><span class="meta">' + z.l + '×' + z.w + '×' + z.h + ' cm</span></button>'; }).join('') +
+      '<button class="btn small" id="sizeSave">💾 Save this size</button>' + (sizes.length ? '<button class="btn small" id="sizeEdit">✏️ Edit sizes</button>' : '') + '</div>') +
+    '<div class="row">' +
     '<div class="field"><label>Weight (kg)</label><input id="bxW" type="number" step="0.01" inputmode="decimal" value="' + esc(b.weight) + '"' + (shipped ? ' disabled' : '') + '></div>' +
     '<div class="field"><label>Length (cm)</label><input id="bxL" type="number" inputmode="decimal" value="' + esc(b.l) + '"' + (shipped ? ' disabled' : '') + '></div>' +
     '<div class="field"><label>Width (cm)</label><input id="bxWi" type="number" inputmode="decimal" value="' + esc(b.w) + '"' + (shipped ? ' disabled' : '') + '></div>' +
@@ -1097,9 +1164,9 @@ function openBox(id) {
   var check = function () {
     var el = $('#blCheck'), r = sel ? rowBy(Number(sel.value)) : null, u = $('#blUnits'); if (!el || !r || !u) { if (el) el.innerHTML = ''; return; }
     var n = Math.floor(Number(u.value) || 0);
-    el.innerHTML = !n ? '' : n === r.loose ? '<div class="okline">✓ All ' + r.loose + ' labelled units</div>'
-      : n < r.loose ? '<div class="short">⚠ Only ' + n + ' of ' + r.loose + ' – ' + (r.loose - n) + ' labelled unit' + (r.loose - n === 1 ? '' : 's') + ' will be left out</div>'
-      : '<div class="short" style="background:#fee2e2;color:#991b1b;border-color:#dc2626">✕ Only ' + r.loose + ' are labelled and waiting</div>';
+    el.innerHTML = !n ? '' : n === r.readyLoose ? '<div class="okline">✓ All ' + r.readyLoose + ' labelled units</div>'
+      : n < r.readyLoose ? '<div class="short">⚠ Only ' + n + ' of ' + r.readyLoose + ' – ' + (r.readyLoose - n) + ' labelled unit' + (r.readyLoose - n === 1 ? '' : 's') + ' will be left out</div>'
+      : '<div class="short" style="background:#fee2e2;color:#991b1b;border-color:#dc2626">✕ Only ' + r.readyLoose + ' are labelled and waiting</div>';
   };
   if ($('#blUnits')) { $('#blUnits').oninput = check; check(); }
   var add = $('#blAdd');
@@ -1108,14 +1175,28 @@ function openBox(id) {
     if (!r) return toast('Scan or choose a product first', true);
     var n = Math.floor(Number($('#blUnits').value) || 0);
     if (n < 1) return toast('How many units?', true);
-    if (n > r.loose) return toast('Only ' + r.loose + ' labelled and waiting', true);
-    if (n < r.loose && !confirm('Only ' + n + ' of ' + r.loose + ' labelled units are going in this box. ' + (r.loose - n) + ' will be left out. Carry on?')) return;
+    if (r.expiryRequired && !$('#blExp').value) return toast('Amazon needs an expiry date for this product', true);
+    if (n > r.readyLoose) return toast('Only ' + r.readyLoose + ' labelled and waiting', true);
+    if (n < r.readyLoose && !confirm('Only ' + n + ' of ' + r.readyLoose + ' labelled units are going in this box. ' + (r.readyLoose - n) + ' will be left out. Carry on?')) return;
     run('addBoxLine', { boxId: b.id, row: r.row, asin: r.asin, units: n, expiry: ukDate($('#blExp').value), by: S.who }, 'Added').then(function () { S.boxPick = null; loadBoard(true); });
   };
   var save = function (status) {
     return run('updateBox', { id: b.id, weight: $('#bxW').value, l: $('#bxL').value, w: $('#bxWi').value, h: $('#bxH').value, no: $('#bxNo').value, note: $('#bxName').value.trim(), status: status }, status === 'Ready' ? 'Box ready' : 'Saved').then(function () { loadBoard(true); });
   };
   if ($('#bxSave')) $('#bxSave').onclick = function () { save(); };
+  document.querySelectorAll('[data-size]').forEach(function (bt) { bt.onclick = function () {
+    var z = sizes[Number(bt.dataset.size)]; $('#bxL').value = z.l; $('#bxWi').value = z.w; $('#bxH').value = z.h; toast('Size filled in – now add the weight'); var w = $('#bxW'); if (w) w.focus();
+  }; });
+  if ($('#sizeSave')) $('#sizeSave').onclick = function () {
+    var l = Number($('#bxL').value), w = Number($('#bxWi').value), hh = Number($('#bxH').value);
+    if (!(l > 0 && w > 0 && hh > 0)) return toast('Type the length, width and height first', true);
+    var name = prompt('Name for this box size (e.g. Large brown box):', l + '×' + w + '×' + hh); if (name === null) return;
+    run('saveBoxSizes', { sizes: sizes.concat([{ name: name, l: l, w: w, h: hh }]) }, 'Box size saved').then(function () { loadBoard(true); });
+  };
+  if ($('#sizeEdit')) $('#sizeEdit').onclick = function () {
+    var keep = sizes.filter(function (z) { return confirm('Keep "' + (z.name || '') + '" (' + z.l + '×' + z.w + '×' + z.h + ')? OK = keep, Cancel = remove'); });
+    if (keep.length !== sizes.length) run('saveBoxSizes', { sizes: keep }, 'Box sizes updated').then(function () { loadBoard(true); });
+  };
   if ($('#bxReady')) $('#bxReady').onclick = function () {
     if (!$('#bxW').value || !$('#bxL').value || !$('#bxWi').value || !$('#bxH').value) return toast('Add the weight and all three sizes first', true);
     save('Ready');
@@ -1129,7 +1210,39 @@ function openBox(id) {
   };
   if ($('#bxShip')) $('#bxShip').onchange = function () { run('setBoxShipped', { id: b.id, shipped: this.checked }, this.checked ? boxName(b) + ' shipped' : 'Back to open boxes').then(function () { closeSheet(); loadBoard(true); }); };
 }
-function isReadyToPack(r) { return r.loose > 0 && r.labelled; }
+function onAmazon(r) { return !!r.fnsku && r.listing !== 'deleted' && r.listing !== 'none'; }
+function isHazmat(r) { return /danger|hazard/i.test(r.hazmat || ''); }
+/* ================================================================ add stock by hand */
+function openManualAdd(code) {
+  S.openRow = null; S.openBox = null;
+  var known = null, c = String(code || '').trim().toUpperCase();
+  if (c) known = S.board.rows.filter(function (r) { return r.asin === c || (r.fnsku && r.fnsku === c) || (r.ean && digits(r.ean) === digits(c) && digits(c)); })[0] || null;
+  showSheet('<div class="top"><div class="h">Add stock by hand</div><button class="btn small" onclick="closeSheet()">✕</button></div>' +
+    '<div class="box"><div class="meta" style="margin-bottom:10px">For stock that is here but did not come in on a SAS delivery (e.g. found stock, returns, a spare). ' +
+    'It goes on the To dispatch tab like any other stock. Nothing is written to the SAS sheet.</div>' +
+    '<div class="row"><div class="field"><label>ASIN (or EAN / FNSKU)</label><input id="manCode" class="big" autocapitalize="characters" placeholder="B0…" value="' + esc(known ? known.asin : c) + '"></div>' +
+    '<button class="btn" style="margin-top:22px" onclick="openScanner(null, true)">▥ Scan</button></div>' +
+    '<div id="manFound" class="meta" style="margin:-4px 0 10px"></div>' +
+    '<div class="field" id="manTitleWrap" style="display:none"><label>Product name (this ASIN is not on the SAS sheet)</label><input id="manTitle" placeholder="e.g. Heinz Beanz 4 pack"></div>' +
+    '<div class="field" style="max-width:160px"><label>Quantity (sellable units)</label><input id="manUnits" class="big" type="number" inputmode="numeric" min="1"></div>' +
+    '<div class="field"><label>Note (optional)</label><input id="manNote" placeholder="e.g. found in garage, customer return"></div>' +
+    '<button class="btn ok" style="width:100%" id="manSave">Add to To dispatch</button></div>');
+  var look = function () {
+    var v = $('#manCode').value.trim().toUpperCase();
+    var r = S.board.rows.filter(function (x) { return x.asin === v || (x.fnsku && x.fnsku === v) || (x.ean && digits(v) && digits(x.ean) === digits(v)); })[0];
+    $('#manFound').innerHTML = r ? '✓ ' + esc(r.title) : (v.length >= 10 ? 'Not in the app list. The SAS sheet will be checked when you add it.' : '');
+    $('#manTitleWrap').style.display = !r && /^B0[A-Z0-9]{8}$/.test(v) ? 'block' : 'none';
+  };
+  $('#manCode').oninput = look; look();
+  $('#manSave').onclick = function () {
+    var units = Number($('#manUnits').value);
+    if (!$('#manCode').value.trim()) return toast('Enter or scan the ASIN', true);
+    if (!(units > 0)) return toast('Enter the quantity', true);
+    run('addManual', { code: $('#manCode').value.trim(), units: units, title: $('#manTitle').value.trim(), note: $('#manNote').value.trim() }, 'Added to To dispatch')
+      .then(function (res) { S.tab = 'house'; render(); openRow(res.row); });
+  };
+}
+function isReadyToPack(r) { return r.readyLoose > 0 && onAmazon(r); }
 function delLine(id) { if (!confirm('Take this product out of the box?')) return; run('deleteBoxLine', { id: id }, 'Removed').then(function () { loadBoard(true); }); }
 function shipmentSummary(open) {
   var totals = {};
