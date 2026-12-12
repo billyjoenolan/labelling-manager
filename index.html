@@ -157,6 +157,11 @@
   .label .tt { font-size:6pt; line-height:1.15; width:100%; text-align:left; margin-top:.6mm; max-height:2.35em; overflow:hidden; }
   .label .cond { font-size:6.5pt; font-weight:700; width:100%; text-align:left; line-height:1.1; }
   .preview { display:flex; gap:10px; flex-wrap:wrap; }
+  #saveDot { position:fixed; top:10px; right:10px; z-index:60; padding:6px 12px; border-radius:20px; font-size:13px; font-weight:700; box-shadow:0 4px 14px rgba(0,0,0,.15); transition:opacity .3s; }
+  #saveDot.saving { background:#fef3c7; color:#92400e; }
+  #saveDot.saved { background:#dcfce7; color:#166534; }
+  #saveDot.error { background:#fee2e2; color:#991b1b; }
+  #saveDot.gone { opacity:0; pointer-events:none; }
   .preview .label { border:1px dashed #98a2b3; }
 </style>
 </head>
@@ -186,18 +191,57 @@ function handleFail(msg) {
 }
 var WRITE_METHODS = ['addManual', 'removeManual', 'receive', 'correctReceived', 'closeDelivery', 'reopenDelivery', 'setLabelled', 'saveProduct', 'setEan', 'addIssue', 'updateIssue',
   'newBox', 'updateBox', 'deleteBox', 'addBoxLine', 'deleteBoxLine', 'setBoxShipped', 'hideRow', 'unhideRow'];
+// These are shown on screen straight away (see save() below), so the server doesn't need
+// to send the whole board back - that was the slow part.
+var QUICK_METHODS = ['newBox', 'updateBox', 'deleteBox', 'addBoxLine', 'deleteBoxLine', 'setBoxShipped', 'setLabelled'];
 function call(method, args) {
   args = args || {};
-  if (WRITE_METHODS.indexOf(method) >= 0) args._withBoard = true;
+  if (WRITE_METHODS.indexOf(method) >= 0 && QUICK_METHODS.indexOf(method) < 0) args._withBoard = true;
   return callRaw(method, args).then(function (r) {
     if (r && r.__board) { setBoard(r.__board); return r.__result; }
     return r;
   });
 }
+/* ---------- instant saves: change the screen now, save in the background, in order ---------- */
+var saveQ = Promise.resolve(), saveN = 0, idMap = {}, saveFailed = false;
+function realId(id) { return idMap[id] || id; }
+function saveDot(state) {
+  var el = document.getElementById('saveDot');
+  if (!el) { el = document.createElement('div'); el.id = 'saveDot'; document.body.appendChild(el); }
+  el.className = state; el.textContent = state === 'saving' ? 'Saving…' : state === 'saved' ? 'Saved ✓' : 'Not saved';
+  clearTimeout(el._t); if (state === 'saved') el._t = setTimeout(function () { el.className = 'gone'; }, 1500);
+}
+/** method/args go to the server; local() changes S.board straight away. Returns a promise for the server answer. */
+function qsave(method, args, local, okMsg) {
+  if (local) { try { local(); } catch (e) { console.error(e); } render(); refreshOpenSheet(); }
+  if (okMsg) toast(okMsg);
+  saveN++; saveDot('saving');
+  var p = saveQ.then(function () {
+    var a = {}; Object.keys(args).forEach(function (k) { a[k] = (k === 'id' || k === 'boxId') ? realId(args[k]) : args[k]; });
+    return call(method, a);
+  });
+  saveQ = p.then(function () {}, function () {});
+  return p.then(function (r) {
+    if (--saveN === 0) { saveDot(saveFailed ? 'error' : 'saved'); saveFailed = false; clearTimeout(qsave._t); qsave._t = setTimeout(function () { if (!saveN) loadBoard(true, true); }, 1200); }
+    return r;
+  }, function (e) {
+    saveFailed = true; saveN--; saveDot('error');
+    toast('Not saved: ' + e.message, true);
+    loadBoard(true, true);   // put the screen back to what the sheet really says
+    throw e;
+  });
+}
+function rowUnits(row, d) { // d = units going into (+) or out of (-) an open box
+  var r = rowBy(row); if (!r) return;
+  r.packed += d; r.boxedNotShipped += d; r.loose = Math.max(0, r.loose - d); r.readyLoose = Math.max(0, r.readyLoose - d);
+}
 function setBoard(b) {
   S.board = b; S.boardAt = Date.now();
   try { localStorage.setItem('lm_board', JSON.stringify(b)); } catch (e) {}
-  render(); refreshOpenSheet();
+  render();
+  // Don't redraw an open box/product while someone is typing in it.
+  var ae = document.activeElement;
+  if (!(ae && $('.sheet') && $('.sheet').contains(ae) && /INPUT|TEXTAREA|SELECT/.test(ae.tagName))) refreshOpenSheet();
 }
 function callRaw(method, args) {
   if (IN_GAS) return new Promise(function (resolve, reject) {
@@ -225,10 +269,11 @@ function run(method, args, okMsg) {
 }
 function loadBoard(silent, fresh) {
   // A change already brought back a fresh board a moment ago: no need to ask again.
-  if (silent && S.boardAt && Date.now() - S.boardAt < 3000) return Promise.resolve();
+  if (silent && !fresh && S.boardAt && Date.now() - S.boardAt < 3000) return Promise.resolve();
   if (!silent) busy(true);
   var t0 = Date.now();
   return call('board', fresh ? { fresh: true } : {}).then(function (b) {
+    if (silent && saveN > 0) return;   // a save is still going: its own refresh will follow
     S.lastLoad = { ms: Date.now() - t0, serverMs: b.serverMs, cached: b.cached, version: b.version };
     if (!silent) busy(false);
     setBoard(b);
@@ -590,8 +635,7 @@ function productHtml(r) {
   else if (r.packNote) h += '<div class="notice blue">' + esc(r.packNote) + '</div>';
   if (r.fnsku && !onAmazon(r)) h += '<div class="notice bad"><b>⛔ Not on your Seller Central inventory</b>' + (r.listing === 'deleted' ? ' (the Amazon listing was deleted)' : ' (no Amazon listing)') +
     '.<br>Don\'t label or box it. Relist it on Amazon first, then set "Amazon listing" to Active in Product settings below.</div>';
-  if (isHazmat(r)) h += '<div class="notice warn"><b>⚠ Dangerous goods (hazmat)</b><br>Amazon classes this as: ' + esc(r.hazmat) + '. Check it is allowed in your shipment and pack it safely.</div>';
-  else if (r.hazmat) h += '<div class="meta" style="padding:0 14px 8px">Amazon dangerous goods status: ' + esc(r.hazmat) + '</div>';
+  if (isHazmat(r)) h += '<div class="notice warn"><b>⚠ Dangerous goods (DG)</b><br>Amazon classes this as dangerous goods. Check it is allowed in your shipment and pack it safely.</div>';
 
   // Receive
   if (r.manual) {
@@ -653,6 +697,7 @@ function productHtml(r) {
     '<div class="row"><div class="field"><label>Amazon listing</label><select id="setListing">' +
     [['active', 'Active on Seller Central'], ['deleted', 'Deleted – don\'t box'], ['none', 'Not listed – don\'t box'], ['', 'Not checked']].map(function (o) { return '<option value="' + o[0] + '"' + ((r.listing || '') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></div></div>' +
     '<label style="display:flex;gap:10px;align-items:center;margin:4px 0 12px;font-size:15px"><input type="checkbox" id="setExp" style="width:20px;height:20px"' + (r.expiryRequired ? ' checked' : '') + '> Amazon needs an expiry date for this product</label>' +
+    '<label style="display:flex;gap:10px;align-items:center;margin:4px 0 12px;font-size:15px"><input type="checkbox" id="setDg" style="width:20px;height:20px"' + (r.dg ? ' checked' : '') + '> Dangerous goods (DG) – show the warning</label>' +
     '<button class="btn" id="setSave">Save settings</button></div>';
   h += '<div class="box"><h3>Not sending to Amazon</h3><div class="meta" style="margin-bottom:8px">Hides this product from the app. The row stays on the SAS sheet. You can undo it from the Issues tab.</div><div class="row">' +
     ['eBay', 'FBM', 'Refunded', 'Written off'].map(function (x) { return '<button class="btn small" data-hide="' + x + '">' + x + '</button>'; }).join('') + '</div></div>';
@@ -715,11 +760,11 @@ function bindProduct(r) {
     save.then(function () {
       printLabels(code, r.title, n);
       // Printing labels counts as labelled, so the product moves to Waiting to dispatch.
-      if (!r.labelled) return run('setLabelled', { row: r.row, asin: r.asin, value: true }, 'Labels printed – moved to Waiting to dispatch').then(function () { loadBoard(true); });
+      if (!r.labelled) return labelled(r, true, 'Labels printed – moved to Waiting to dispatch');
       if (code !== r.fnsku) loadBoard(true);
     });
   };
-  $('#lblDone').onclick = function () { (r.labelled && !confirm('Mark this as NOT labelled again?') ? Promise.resolve() : run('setLabelled', { row: r.row, asin: r.asin, value: !r.labelled }, r.labelled ? 'Changed back to Add labels' : 'Labelled ✓')).then(function () { loadBoard(true); }); };
+  $('#lblDone').onclick = function () { if (r.labelled && !confirm('Mark this as NOT labelled again?')) return; labelled(r, !r.labelled, r.labelled ? 'Changed back to Add labels' : 'Labelled ✓'); };
 
   if ($('#fixSave')) $('#fixSave').onclick = function () {
     var g = $('#fixGood').value, d = $('#fixDmg').value;
@@ -729,7 +774,7 @@ function bindProduct(r) {
     run('correctReceived', { row: r.row, asin: r.asin, received: g, damaged: d || 0, note: $('#fixNote').value, by: S.who }, 'Corrected. SAS sheet updated.').then(function () { loadBoard(true); });
   };
   $('#setSave').onclick = function () {
-    run('saveProduct', { asin: r.asin, fnsku: (fn.value || '').trim().toUpperCase(), packSize: $('#setPack').value, packNote: $('#setNote').value, sku: $('#setSku').value, listing: $('#setListing').value, expiryRequired: $('#setExp').checked, by: S.who }, 'Saved').then(function () { loadBoard(true); });
+    run('saveProduct', { asin: r.asin, fnsku: (fn.value || '').trim().toUpperCase(), packSize: $('#setPack').value, packNote: $('#setNote').value, sku: $('#setSku').value, listing: $('#setListing').value, expiryRequired: $('#setExp').checked, dg: $('#setDg').checked, by: S.who }, 'Saved').then(function () { loadBoard(true); });
   };
   document.querySelectorAll('[data-hide]').forEach(function (b) {
     b.onclick = function () {
@@ -997,18 +1042,23 @@ function boxesHtml() {
   if (S.showShipped) h += '<div class="list">' + shipped.slice().reverse().map(boxCard).join('') + '</div>';
   return h;
 }
+function boxDg(b) { return b.lines.some(function (l) { return l.dg; }); }
 function boxCard(b) {
   var units = b.lines.reduce(function (s, l) { return s + l.units; }, 0);
   var dims = (b.l && b.w && b.h) ? b.l + '×' + b.w + '×' + b.h + ' cm' : 'no size';
   var chip = b.status === 'Shipped' ? '<span class="chip">Shipped ' + esc(b.shippedAt) + '</span>' : (b.status === 'Ready' ? '<span class="chip ok">Ready</span>' : '<span class="chip warn">Packing</span>');
   return '<div class="card" onclick="openBox(\'' + b.id + '\')"><div class="thumb" style="font-size:26px;font-weight:800;color:#344054">' + b.no + '</div><div class="body">' +
     '<div class="t">' + esc(boxName(b)) + '</div><div class="meta">' + b.lines.length + ' products · ' + units + ' units · ' + (b.weight ? b.weight + ' kg' : 'no weight') + ' · ' + dims + '</div>' +
-    '<div class="chips">' + chip + (b.inShipment ? '<span class="chip ship">📤 In shipment</span>' : '') + '</div>' +
+    '<div class="chips">' + chip + (boxDg(b) ? '<span class="chip bad">⚠ DG box – paid shipping</span>' : '') + (b.inShipment ? '<span class="chip ship">📤 In shipment</span>' : '') + '</div>' +
     (b.status === 'Shipped' ? '' : '<div class="row" style="margin-top:8px"><button class="btn small ' + (b.inShipment ? '' : 'shipadd') + '" onclick="event.stopPropagation();toggleShipment(\'' + b.id + '\',' + !b.inShipment + ')">' +
       (b.inShipment ? '✕ Remove from shipment' : '➕ Add box to shipment') + '</button></div>') + '</div></div>';
 }
 function toggleShipment(id, on) {
-  run('updateBox', { id: id, inShipment: on }, on ? 'Added to shipment' : 'Removed from shipment').then(function () { loadBoard(true); });
+  var bx = boxBy(id), sb = shipmentBoxes();
+  if (on && bx && bx.lines.length && sb.some(function (o) { return o.lines.length && boxDg(o) !== boxDg(bx); }))
+    return toast(boxDg(bx) ? 'This is a DG box. DG goes in its own shipment on paid shipping. Build the normal shipment first, or remove those boxes.'
+      : 'The shipment has DG boxes. Normal boxes go in a separate shipment (Amazon partnered carrier).', true);
+  qsave('updateBox', { id: id, inShipment: on }, function () { if (bx) bx.inShipment = on; }, on ? 'Added to shipment' : 'Removed from shipment');
 }
 function shipmentBoxes() {
   return S.board.boxes.filter(function (b) { return b.inShipment && b.status !== 'Shipped'; }).sort(function (a, b) { return a.no - b.no; });
@@ -1032,6 +1082,9 @@ function shipmentData() {
   var sb = shipmentBoxes(), warn = [], items = {}, order = [];
   sb.forEach(function (b, bi) {
     if (!b.lines.length) warn.push(boxName(b) + ' is empty.');
+    if (bi === 0 && sb.some(boxDg) && !sb.every(function (x) { return !x.lines.length || boxDg(x); }))
+      warn.push('This shipment mixes DG boxes with normal boxes. DG must be a separate shipment on paid shipping. Remove one kind first.');
+    if (bi === 0 && sb.length && sb.every(boxDg)) warn.push('DG shipment: use paid shipping (not the Amazon partnered carrier).');
     if (!b.weight) warn.push(boxName(b) + ' has no weight.');
     if (!(b.l && b.w && b.h)) warn.push(boxName(b) + ' has no size.');
     if (Number(b.weight) > 23) warn.push(boxName(b) + ' weighs over 23 kg (Amazon UK limit).');
@@ -1107,16 +1160,30 @@ function downloadShip(kind) {
 }
 function shipAllInShipment() {
   var sb = shipmentBoxes(); if (!confirm('Tick all ' + sb.length + ' boxes as Shipped? They disappear from the lists.')) return;
-  sb.reduce(function (p, b) { return p.then(function () { return call('setBoxShipped', { id: b.id, shipped: true }); }); }, Promise.resolve())
-    .then(function () { toast('Shipment marked shipped'); closeSheet(); loadBoard(true, true); }, function (e) { toast(e.message, true); });
+  closeSheet();
+  sb.forEach(function (b) { shipBox(b.id, true, ''); });
+  toast('Shipment marked shipped');
 }
-function newBox() { run('newBox', { by: S.who }).then(function (r) { toast('Box ' + r.no + ' created – write ' + r.no + ' on the box'); return loadBoard(true).then(function () { openBox(r.id); }); }); }
-function boxBy(id) { return S.board.boxes.filter(function (b) { return b.id === id; })[0]; }
+function newBox() {
+  var open = S.board.boxes.filter(function (b) { return b.status !== 'Shipped'; });
+  var no = open.reduce(function (m, b) { return Math.max(m, b.no); }, 0) + 1;
+  var tmp = 'tmp' + Date.now();
+  qsave('newBox', { by: S.who }, function () {
+    S.board.boxes.push({ id: tmp, no: no, created: '', weight: '', l: '', w: '', h: '', status: 'Packing', shippedAt: '', note: '', inShipment: false, lines: [] });
+  }, 'Box ' + no + ' created – write ' + no + ' on the box').then(function (r) {
+    idMap[tmp] = r.id;
+    S.board.boxes.forEach(function (b) { if (b.id === tmp) { b.id = r.id; b.no = r.no; } });
+    if (S.openBox === tmp) S.openBox = r.id;
+  });
+  openBox(tmp);
+}
+function boxBy(id) { var rid = realId(id); return S.board.boxes.filter(function (b) { return b.id === id || b.id === rid; })[0]; }
 function openBox(id) {
   S.openBox = id; S.openRow = null;
   var b = boxBy(id); if (!b) return closeSheet();
   var shipped = b.status === 'Shipped';
   var h = '<div class="top"><div class="h">' + esc(boxName(b)) + '</div><button class="btn small" onclick="closeSheet()">✕</button></div>';
+  if (boxDg(b)) h += '<div class="notice warn"><b>⚠ Dangerous goods (DG) box</b><br>Only DG products can go in this box. It ships in its own shipment on paid shipping, not the Amazon partnered carrier.</div>';
   h += '<div class="box"><h3>In this box</h3>' + (b.lines.length ? '<table class="sum"><tr><th>Product</th><th>Units</th><th>Expiry</th><th></th></tr>' +
     b.lines.map(function (l) {
       var lr = rowBy(l.row), left = lr ? lr.readyLoose : 0;
@@ -1136,7 +1203,7 @@ function openBox(id) {
         (picked.boxedNotShipped ? ' (' + picked.boxedNotShipped + ' already in boxes)' : '') + (picked.packSize > 1 ? '<br>Each unit = a pack of ' + picked.packSize : '') + '</div></div>' : '') +
       (loose.length ? '<div class="field"><label>Or pick from the list (received and labelled only)</label><select id="blRow">' +
       (pick ? '' : '<option value="">– choose a product –</option>') +
-      loose.map(function (r) { return '<option value="' + r.row + '"' + (r.row === pick ? ' selected' : '') + '>' + esc(r.title.slice(0, 70)) + ' — ' + r.readyLoose + ' ready</option>'; }).join('') + '</select></div>' +
+      loose.map(function (r) { return '<option value="' + r.row + '"' + (r.row === pick ? ' selected' : '') + '>' + (r.dg ? '⚠ DG – ' : '') + esc(r.title.slice(0, 70)) + ' — ' + r.readyLoose + ' ready</option>'; }).join('') + '</select></div>' +
       '<div class="row"><div class="field" style="max-width:130px"><label>Units</label><input id="blUnits" class="big" type="number" inputmode="numeric" min="1" value="' + (picked ? picked.readyLoose : '') + '"></div>' +
       '<div class="field"><label>Expiry / best before' + (picked && picked.expiryRequired ? ' <b style="color:var(--bad)">– Amazon needs this</b>' : ' (only if dated)') + '</label><input id="blExp" type="date"></div></div>' +
       '<div id="blCheck" style="margin:0 0 10px"></div><button class="btn primary" id="blAdd">Add to ' + esc(boxName(b)) + '</button>' : '<div class="meta">Nothing is ready to pack. Stock must be received and marked as labelled first.</div>') +
@@ -1178,10 +1245,19 @@ function openBox(id) {
     if (r.expiryRequired && !$('#blExp').value) return toast('Amazon needs an expiry date for this product', true);
     if (n > r.readyLoose) return toast('Only ' + r.readyLoose + ' labelled and waiting', true);
     if (n < r.readyLoose && !confirm('Only ' + n + ' of ' + r.readyLoose + ' labelled units are going in this box. ' + (r.readyLoose - n) + ' will be left out. Carry on?')) return;
-    run('addBoxLine', { boxId: b.id, row: r.row, asin: r.asin, units: n, expiry: ukDate($('#blExp').value), by: S.who }, 'Added').then(function () { S.boxPick = null; loadBoard(true); });
+    if (b.lines.length && boxDg(b) !== !!r.dg) return toast(r.dg ? 'This is dangerous goods (DG). DG must go in its own box – use a different box.' : 'This box has dangerous goods (DG). Normal products can\'t go in it – use a different box.', true);
+    var exp = ukDate($('#blExp').value), lid = 'tmpL' + Date.now();
+    S.boxPick = null;
+    qsave('addBoxLine', { boxId: b.id, row: r.row, asin: r.asin, units: n, expiry: exp, by: S.who }, function () {
+      b.lines.push({ id: lid, row: r.row, asin: r.asin, fnsku: r.fnsku, title: r.title, units: n, expiry: exp, dg: !!r.dg });
+      rowUnits(r.row, n);
+    }, 'Added').then(function (res) { if (res && res.id) idMap[lid] = res.id; });
   };
   var save = function (status) {
-    return run('updateBox', { id: b.id, weight: $('#bxW').value, l: $('#bxL').value, w: $('#bxWi').value, h: $('#bxH').value, no: $('#bxNo').value, note: $('#bxName').value.trim(), status: status }, status === 'Ready' ? 'Box ready' : 'Saved').then(function () { loadBoard(true); });
+    var f = { id: b.id, weight: $('#bxW').value, l: $('#bxL').value, w: $('#bxWi').value, h: $('#bxH').value, no: $('#bxNo').value, note: $('#bxName').value.trim(), status: status };
+    return qsave('updateBox', f, function () {
+      b.weight = f.weight; b.l = f.l; b.w = f.w; b.h = f.h; b.note = f.note; if (Number(f.no)) b.no = Number(f.no); if (status) b.status = status;
+    }, status === 'Ready' ? 'Box ready' : 'Saved');
   };
   if ($('#bxSave')) $('#bxSave').onclick = function () { save(); };
   document.querySelectorAll('[data-size]').forEach(function (bt) { bt.onclick = function () {
@@ -1206,12 +1282,16 @@ function openBox(id) {
     var n = b.lines.reduce(function (t, l) { return t + l.units; }, 0);
     var msg = b.lines.length ? 'Delete ' + boxName(b) + ' and take out all ' + n + ' units (' + b.lines.length + ' product' + (b.lines.length === 1 ? '' : 's') + ')? They go back to Waiting to dispatch.' : 'Delete ' + boxName(b) + '?';
     if (!confirm(msg)) return;
-    run('deleteBox', { id: b.id }, 'Box deleted').then(function () { closeSheet(); loadBoard(true); });
+    closeSheet();
+    qsave('deleteBox', { id: b.id }, function () {
+      b.lines.forEach(function (l) { rowUnits(l.row, -l.units); });
+      S.board.boxes = S.board.boxes.filter(function (x) { return x !== b; });
+    }, 'Box deleted');
   };
-  if ($('#bxShip')) $('#bxShip').onchange = function () { run('setBoxShipped', { id: b.id, shipped: this.checked }, this.checked ? boxName(b) + ' shipped' : 'Back to open boxes').then(function () { closeSheet(); loadBoard(true); }); };
+  if ($('#bxShip')) $('#bxShip').onchange = function () { var on = this.checked; closeSheet(); shipBox(b.id, on, on ? boxName(b) + ' shipped' : 'Back to open boxes'); };
 }
 function onAmazon(r) { return !!r.fnsku && r.listing !== 'deleted' && r.listing !== 'none'; }
-function isHazmat(r) { return /danger|hazard/i.test(r.hazmat || ''); }
+function isHazmat(r) { return !!r.dg; }
 /* ================================================================ add stock by hand */
 function openManualAdd(code) {
   S.openRow = null; S.openBox = null;
@@ -1242,8 +1322,22 @@ function openManualAdd(code) {
       .then(function (res) { S.tab = 'house'; render(); openRow(res.row); });
   };
 }
+function labelled(r, on, msg) {
+  return qsave('setLabelled', { row: r.row, asin: r.asin, value: on }, function () {
+    var out = Math.max(r.unitsShipped || 0, r.packed || 0);
+    r.labelledUnits = on ? r.received : Math.min(r.received, out);
+    r.labelled = on && r.received > 0;
+    r.readyLoose = Math.max(0, Math.min(r.loose, r.labelledUnits - out));
+    r.needLabels = r.loose - r.readyLoose;
+  }, msg);
+}
 function isReadyToPack(r) { return r.readyLoose > 0 && onAmazon(r); }
-function delLine(id) { if (!confirm('Take this product out of the box?')) return; run('deleteBoxLine', { id: id }, 'Removed').then(function () { loadBoard(true); }); }
+function delLine(id) {
+  if (!confirm('Take this product out of the box?')) return;
+  qsave('deleteBoxLine', { id: realId(id) }, function () {
+    S.board.boxes.forEach(function (b) { b.lines = b.lines.filter(function (l) { if (l.id === id) { rowUnits(l.row, -l.units); return false; } return true; }); });
+  }, 'Removed');
+}
 function shipmentSummary(open) {
   var totals = {};
   open.forEach(function (b) { b.lines.forEach(function (l) {
@@ -1266,7 +1360,14 @@ function shipmentSummary(open) {
   }
   return h + '</div>';
 }
-function shipBox(id, on) { run('setBoxShipped', { id: id, shipped: on }, on ? 'Marked shipped' : 'Unmarked').then(function () { loadBoard(true); }); }
+function shipBox(id, on, msg) {
+  var b = boxBy(id); if (!b) return;
+  return qsave('setBoxShipped', { id: id, shipped: on }, function () {
+    if ((b.status === 'Shipped') === on) return;
+    b.status = on ? 'Shipped' : 'Ready'; if (on) b.inShipment = false;
+    b.lines.forEach(function (l) { var r = rowBy(l.row); if (r) r.boxedNotShipped = Math.max(0, r.boxedNotShipped + (on ? -l.units : l.units)); });
+  }, msg || (on ? 'Marked shipped' : 'Unmarked'));
+}
 
 /* ================================================================ issues */
 function issuesHtml() {
