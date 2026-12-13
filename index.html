@@ -87,8 +87,8 @@
   .sectionhead { padding:14px 14px 8px; color:#334155; font-size:12px; text-transform:uppercase; letter-spacing:.06em; font-weight:800; display:flex; align-items:center; gap:8px; }
   .sectionhead .grow { flex:1; }
   /* sheets */
-  .sheet { position:fixed; inset:0; background:rgba(15,23,42,.55); z-index:20; display:flex; justify-content:center; align-items:flex-end; }
-  .sheet .panel { background:var(--bg); width:100%; max-width:900px; max-height:94vh; overflow:auto; border-radius:18px 18px 0 0; padding-bottom:calc(20px + env(safe-area-inset-bottom)); }
+  .sheet { position:fixed; inset:0; height:100%; height:100dvh; background:rgba(15,23,42,.55); z-index:20; display:flex; justify-content:center; align-items:flex-end; }
+  .sheet .panel { background:var(--bg); width:100%; max-width:900px; max-height:94vh; max-height:94dvh; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; border-radius:18px 18px 0 0; padding-bottom:calc(20px + env(safe-area-inset-bottom)); }
   @media (min-width:760px) { .sheet { align-items:center; } .sheet .panel { border-radius:18px; } }
   .panel .top { position:sticky; top:0; background:var(--navy); color:#fff; display:flex; align-items:center; gap:8px; padding:14px; z-index:2; }
   .panel .top .h { font-weight:800; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -147,7 +147,7 @@
   @media print {
     @page { size:51mm 25mm; margin:0; }
     html,body { background:#fff; margin:0; padding:0; }
-    #app, nav, .sheet, .toast, .spinner, header, .search { display:none !important; }
+    #app, nav, .sheet, .toast, .spinner, header, .search, #saveDot { display:none !important; }
     #printArea { display:block; }
   }
   .label { width:51mm; height:25mm; padding:1.2mm 2mm 0.8mm; overflow:hidden; page-break-after:always; break-after:page; display:flex; flex-direction:column; align-items:center; font-family:Arial,Helvetica,sans-serif; color:#000; background:#fff; }
@@ -157,6 +157,9 @@
   .label .tt { font-size:6pt; line-height:1.15; width:100%; text-align:left; margin-top:.6mm; max-height:2.35em; overflow:hidden; }
   .label .cond { font-size:6.5pt; font-weight:700; width:100%; text-align:left; line-height:1.1; }
   .preview { display:flex; gap:10px; flex-wrap:wrap; }
+  .packbig { margin:0 12px 10px; padding:14px 16px; border-radius:14px; background:#7c2d12; color:#fff; text-align:center; }
+  .packbig .pb1 { font-size:30px; font-weight:800; line-height:1.1; }
+  .packbig .pb2 { font-size:18px; margin-top:4px; }
   #saveDot { position:fixed; top:10px; right:10px; z-index:60; padding:6px 12px; border-radius:20px; font-size:13px; font-weight:700; box-shadow:0 4px 14px rgba(0,0,0,.15); transition:opacity .3s; }
   #saveDot.saving { background:#fef3c7; color:#92400e; }
   #saveDot.saved { background:#dcfce7; color:#166534; }
@@ -235,6 +238,13 @@ function rowUnits(row, d) { // d = units going into (+) or out of (-) an open bo
   var r = rowBy(row); if (!r) return;
   r.packed += d; r.boxedNotShipped += d; r.loose = Math.max(0, r.loose - d); r.readyLoose = Math.max(0, r.readyLoose - d);
 }
+// Pick up changes made on the other phone/laptop: when the app comes back on screen, and every 45 s.
+document.addEventListener('visibilitychange', function () { if (!document.hidden && S.board && S.tok) loadBoard(true, true); });
+setInterval(function () {
+  if (document.hidden || !S.board || !S.tok || saveN) return;
+  var ae = document.activeElement; if (ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) return;
+  loadBoard(true, false);
+}, 45000);
 function setBoard(b) {
   S.board = b; S.boardAt = Date.now();
   try { localStorage.setItem('lm_board', JSON.stringify(b)); } catch (e) {}
@@ -250,10 +260,20 @@ function callRaw(method, args) {
       .api(S.tok, method, args || {});
   });
   if (!API_URL) return Promise.reject(new Error('App link not set'));
-  return fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ token: S.tok, method: method, args: args || {} }) })
-    .then(function (r) { return r.json(); })
-    .catch(function () { throw new Error('Could not reach the app server. Check the internet connection.'); })
-    .then(function (j) { if (j.error) throw handleFail(j.error); return j.result; });
+  var once = function () {
+    return fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ token: S.tok, method: method, args: args || {} }) })
+      .catch(function () { var e = new Error('Could not reach the app server. Check the internet connection.'); e.net = true; throw e; })
+      .then(function (r) { return r.text().then(function (t) {
+        try { return JSON.parse(t); } catch (x) { var e = new Error('The server sent an unreadable reply (HTTP ' + r.status + '). Try again.'); e.net = true; e.detail = t.slice(0, 150); throw e; }
+      }); });
+  };
+  var safe = ['board', 'ping', 'updateBox', 'setBoxShipped', 'setLabelled', 'security'].indexOf(method) >= 0;
+  return once().catch(function (e) {
+    if (!e.net) throw e;
+    if (method !== 'logClientError') setTimeout(function () { callRaw('logClientError', { method: method, message: e.message + ' ' + (e.detail || '') }).catch(function () {}); }, 3000);
+    if (!safe) throw e;
+    return new Promise(function (ok) { setTimeout(ok, 1500); }).then(once);
+  }).then(function (j) { if (j.error) throw handleFail(j.error); return j.result; });
 }
 var busyCount = 0;
 function busy(on) {
@@ -284,6 +304,13 @@ function loadBoard(silent, fresh) {
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]; }); }
 function $(sel, root) { return (root || document).querySelector(sel); }
 function ukDate(iso) { var m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/); return m ? m[3] + '/' + m[2] + '/' + m[1] : (iso || ''); }
+function isoDay(uk) { var m = String(uk || '').replace(/^'/, '').match(/^(\d{2})\/(\d{2})\/(\d{4})$/); return m ? m[3] + '-' + m[2] + '-' + m[1] : ''; }
+/** '' if the use-by date leaves enough shelf life for Amazon, otherwise the reason it can't be sent. */
+function shelfCheck(r, uk) {
+  var iso = isoDay(uk); if (!iso) return 'Use-by date must look like 31/12/2027.';
+  var days = Math.floor((new Date(iso + 'T12:00:00') - new Date()) / 86400000), min = r.minShelfDays || 90;
+  return days < min ? 'Use-by ' + uk + ' is only ' + Math.max(0, days) + ' days away. Amazon needs at least ' + min + ' days left for this product, so it can\'t be sent.' : '';
+}
 function digits(s) { return String(s || '').replace(/\D/g, '').replace(/^0+/, ''); }
 function toast(msg, err) {
   var t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg;
@@ -630,6 +657,7 @@ function productHtml(r) {
     stat(r.qty, 'Ordered') + stat(r.received, 'Received OK') + stat(r.damaged, 'Damaged') +
     stat(r.closed ? '–' : r.outstanding, r.closed ? 'Closed' : 'Still to come') + stat(r.loose, 'Still to box') + stat(r.boxedNotShipped, 'In open boxes') + '</div></div>';
 
+  if (r.packSize > 1) h += '<div class="packbig"><div class="pb1">' + (r.qty * r.packSize) + ' single items</div><div class="pb2">make <b>' + r.qty + ' units</b> (packs of ' + r.packSize + ')</div></div>';
   if (r.packSize > 1) h += '<div class="notice warn"><b>' + packText(r) + '</b>' + (r.packNote ? '<br>' + esc(r.packNote) : '') +
     '<br>Ordered ' + r.qty + ' units = ' + (r.qty * r.packSize) + ' single items.</div>';
   else if (r.packNote) h += '<div class="notice blue">' + esc(r.packNote) + '</div>';
@@ -642,12 +670,13 @@ function productHtml(r) {
     h += '<div class="notice blue"><b>✋ Added by hand</b> by ' + esc(String(r.supplier || '').replace('Added by hand by ', '')) + ' on ' + esc(r.purchaseDate) + ' (not from a SAS delivery, nothing is written to the SAS sheet).' +
       (r.notes ? '<br>Note: ' + esc(r.notes) : '') + (r.packed ? '' : '<br><button class="btn small" id="manualRemove" style="margin-top:8px">🗑 Remove this stock</button>') + '</div>';
   } else if (!r.closed) {
-    var unitWord = r.packSize > 1 ? 'single items' : 'units';
+    var unitWord = r.packSize > 1 ? 'units (packs of ' + r.packSize + ')' : 'units';
     h += '<div class="box"><h3>Receive</h3>' +
       '<div class="row"><div class="field"><label>Good ' + unitWord + ' received now</label><input class="big" id="rcvGood" type="number" inputmode="numeric" min="0" placeholder="0"></div>' +
       '<div class="field"><label>Damaged ' + unitWord + '</label><input class="big" id="rcvDmg" type="number" inputmode="numeric" min="0" placeholder="0"></div></div>' +
       (r.packSize > 1 ? '<div class="meta" id="packCalc" style="margin:-4px 0 8px"></div>' : '') +
       '<div id="dmgPhotos" style="display:none" class="field"><label>Photos of the damage (for the refund claim)</label><div class="row"><button class="btn small" id="dmgPhotoBtn">📷 Add photos</button></div><div class="photos" id="dmgPhotoList"></div></div>' +
+      '<div class="field"><label>Use-by / expiry date' + (r.expiryRequired ? ' <b style="color:var(--bad)">– Amazon needs this</b>' : ' (if it has one)') + '</label><input id="rcvExp" type="date" value="' + isoDay(r.expiry) + '"></div>' +
       '<div class="field"><label>Note (optional)</label><input id="rcvNote" placeholder="e.g. box crushed, 2 tins dented"></div>' +
       '<label style="display:flex;gap:10px;align-items:flex-start;margin-bottom:12px;font-size:14px"><input type="checkbox" id="rcvClose" style="width:20px;height:20px;flex:none;margin-top:1px"> <span>Nothing else is coming for this order line (flag any shortfall)</span></label>' +
       '<button class="btn ok" style="width:100%" id="rcvSave">Save received</button></div>';
@@ -677,6 +706,9 @@ function productHtml(r) {
     '<a class="btn small" target="_blank" href="https://sellercentral.amazon.co.uk/myinventory/inventory?fulfilledBy=all&page=1&pageSize=25&searchField=all&searchTerm=' + esc(r.asin) + '">Seller Central ↗</a></div>' +
     '<div class="meta" style="margin-top:6px">Printer: Munbyn, paper size 51 × 25 mm, scale 100% (“Actual size”), margins none.</div></div>';
 
+  // Add to a box straight from here
+  h += quickBoxHtml(r);
+
   // Details
   h += '<div class="box"><h3>Order details</h3><div class="kv">' +
     '<div>Supplier</div><div style="word-break:break-all">' + esc(r.supplier || '–') + '</div>' +
@@ -692,6 +724,7 @@ function productHtml(r) {
   // Settings + issue
   h += '<div class="box"><h3>Product settings</h3><div class="row">' +
     '<div class="field" style="max-width:150px"><label>Items per sellable unit</label><input id="setPack" type="number" min="1" value="' + r.packSize + '"></div>' +
+    '<div class="field" style="max-width:170px"><label>Min. days left on use-by</label><input id="setShelf" type="number" min="0" value="' + (r.minShelfDays || 90) + '"></div>' +
     '<div class="field"><label>Instructions for Arun</label><input id="setNote" value="' + esc(r.packNote) + '" placeholder="e.g. Pack of 2: tape two tins together"></div></div>' +
     '<div class="field"><label>Amazon SKU (for the shipment file)</label><input id="setSku" value="' + esc(r.sku || '') + '" placeholder="e.g. SF-ABC123-XYZ"></div>' +
     '<div class="row"><div class="field"><label>Amazon listing</label><select id="setListing">' +
@@ -721,8 +754,8 @@ function bindProduct(r) {
     var upd = function () {
       $('#dmgPhotos').style.display = Number(dmg.value) > 0 ? 'block' : 'none';
       if (r.packSize > 1) {
-        var items = Number(good.value) || 0, packs = Math.floor(items / r.packSize), left = items % r.packSize;
-        $('#packCalc').textContent = items ? '= ' + packs + ' pack(s) of ' + r.packSize + (left ? ', plus ' + left + ' spare item(s) – not enough for another pack' : '') : '';
+        var units = Number(good.value) || 0;
+        $('#packCalc').textContent = units ? '= ' + (units * r.packSize) + ' single items (' + units + ' packs of ' + r.packSize + ')' : 'Count the finished packs (sellable units), not the single items.';
       }
     };
     good.oninput = upd; dmg.oninput = upd;
@@ -730,17 +763,20 @@ function bindProduct(r) {
     $('#rcvSave').onclick = function () {
       var g = Math.floor(Number(good.value) || 0), d = Math.floor(Number(dmg.value) || 0);
       var items = '';
-      if (r.packSize > 1) { items = g + ' good items, ' + d + ' damaged items'; g = Math.floor(g / r.packSize); d = Math.ceil(d / r.packSize); }
+      if (r.packSize > 1) items = (g * r.packSize) + ' good items, ' + (d * r.packSize) + ' damaged items';
+      var rexp = $('#rcvExp') ? ukDate($('#rcvExp').value) : '';
+      if (rexp && g) { var sl = shelfCheck(r, rexp); if (sl) return toast(sl, true); }
       if (!g && !d && !$('#rcvClose').checked) return toast('Enter how many arrived', true);
       if (d && !dmgPhotos.length && !confirm('No photo of the damage. Save anyway?')) return;
       var after = r.received + g + r.damaged + d;
       if (after > r.qty && !confirm('That makes ' + after + ' units but only ' + r.qty + ' were ordered. Save anyway?')) return;
       this.disabled = true;
-      var p = (g || d) ? run('receive', { row: r.row, asin: r.asin, good: g, damaged: d, items: items, note: $('#rcvNote').value, closeDelivery: $('#rcvClose').checked, photoIds: dmgPhotos, by: S.who }, 'Saved. SAS sheet updated.')
+      var p = (g || d) ? run('receive', { row: r.row, asin: r.asin, good: g, damaged: d, items: items, note: $('#rcvNote').value, closeDelivery: $('#rcvClose').checked, photoIds: dmgPhotos, expiry: rexp, by: S.who }, 'Saved. SAS sheet updated.')
         : run('closeDelivery', { row: r.row, asin: r.asin, by: S.who }, 'Line closed');
       p.then(function () { loadBoard(true); }).catch(function () { $('#rcvSave').disabled = false; });
     };
   }
+  bindQuickBox(r);
   var mrm = $('#manualRemove');
   if (mrm) mrm.onclick = function () {
     if (!confirm('Remove these ' + r.received + ' hand-added units from the app?')) return;
@@ -774,7 +810,7 @@ function bindProduct(r) {
     run('correctReceived', { row: r.row, asin: r.asin, received: g, damaged: d || 0, note: $('#fixNote').value, by: S.who }, 'Corrected. SAS sheet updated.').then(function () { loadBoard(true); });
   };
   $('#setSave').onclick = function () {
-    run('saveProduct', { asin: r.asin, fnsku: (fn.value || '').trim().toUpperCase(), packSize: $('#setPack').value, packNote: $('#setNote').value, sku: $('#setSku').value, listing: $('#setListing').value, expiryRequired: $('#setExp').checked, dg: $('#setDg').checked, by: S.who }, 'Saved').then(function () { loadBoard(true); });
+    run('saveProduct', { asin: r.asin, fnsku: (fn.value || '').trim().toUpperCase(), packSize: $('#setPack').value, packNote: $('#setNote').value, sku: $('#setSku').value, listing: $('#setListing').value, expiryRequired: $('#setExp').checked, dg: $('#setDg').checked, minShelfDays: $('#setShelf').value, by: S.who }, 'Saved').then(function () { loadBoard(true); });
   };
   document.querySelectorAll('[data-hide]').forEach(function (b) {
     b.onclick = function () {
@@ -1008,6 +1044,11 @@ function scannedForBox(raw, isFnsku, d) {
     : S.board.rows.filter(function (r) { return r.ean && digits(r.ean) === d; });
   var ready = all.filter(isReadyToPack).sort(function (a, c) { return c.readyLoose - a.readyLoose; });
   if (ready.length) { S.boxPick = ready[0].row; toast('✓ ' + ready[0].title.slice(0, 40)); openBox(boxId); return; }
+  if (!scannedForBox.retried) {   // maybe it was just labelled on the other device: fetch the latest and look again
+    scannedForBox.retried = true;
+    return loadBoard(false, true).then(function () { S.scanBox = boxId; scannedForBox(raw, isFnsku, d); scannedForBox.retried = false; });
+  }
+  scannedForBox.retried = false;
   var back = '<div class="row" style="padding:0 12px"><button class="btn primary" onclick="openScanner(\'' + boxId + '\')">Scan again</button><button class="btn" onclick="openBox(\'' + boxId + '\')">Back to ' + esc(boxName(b)) + '</button></div>';
   var why;
   if (!all.length) {
@@ -1205,7 +1246,7 @@ function openBox(id) {
       (pick ? '' : '<option value="">– choose a product –</option>') +
       loose.map(function (r) { return '<option value="' + r.row + '"' + (r.row === pick ? ' selected' : '') + '>' + (r.dg ? '⚠ DG – ' : '') + esc(r.title.slice(0, 70)) + ' — ' + r.readyLoose + ' ready</option>'; }).join('') + '</select></div>' +
       '<div class="row"><div class="field" style="max-width:130px"><label>Units</label><input id="blUnits" class="big" type="number" inputmode="numeric" min="1" value="' + (picked ? picked.readyLoose : '') + '"></div>' +
-      '<div class="field"><label>Expiry / best before' + (picked && picked.expiryRequired ? ' <b style="color:var(--bad)">– Amazon needs this</b>' : ' (only if dated)') + '</label><input id="blExp" type="date"></div></div>' +
+      '<div class="field"><label>Expiry / best before' + (picked && picked.expiryRequired ? ' <b style="color:var(--bad)">– Amazon needs this</b>' : ' (only if dated)') + '</label><input id="blExp" type="date" value="' + (picked ? isoDay(picked.expiry) : '') + '"></div></div>' +
       '<div id="blCheck" style="margin:0 0 10px"></div><button class="btn primary" id="blAdd">Add to ' + esc(boxName(b)) + '</button>' : '<div class="meta">Nothing is ready to pack. Stock must be received and marked as labelled first.</div>') +
       (notLabelled.length ? '<div class="meta" style="margin-top:10px">' + notLabelled.length + ' received product' + (notLabelled.length === 1 ? ' is' : 's are') + ' not in the list because their labels are not done yet or they are not on Seller Central (see To dispatch → Labels still to print).</div>' : '') + '</div>';
   }
@@ -1247,6 +1288,7 @@ function openBox(id) {
     if (n < r.readyLoose && !confirm('Only ' + n + ' of ' + r.readyLoose + ' labelled units are going in this box. ' + (r.readyLoose - n) + ' will be left out. Carry on?')) return;
     if (b.lines.length && boxDg(b) !== !!r.dg) return toast(r.dg ? 'This is dangerous goods (DG). DG must go in its own box – use a different box.' : 'This box has dangerous goods (DG). Normal products can\'t go in it – use a different box.', true);
     var exp = ukDate($('#blExp').value), lid = 'tmpL' + Date.now();
+    if (exp) { var sl = shelfCheck(r, exp); if (sl) return toast(sl, true); }
     S.boxPick = null;
     qsave('addBoxLine', { boxId: b.id, row: r.row, asin: r.asin, units: n, expiry: exp, by: S.who }, function () {
       b.lines.push({ id: lid, row: r.row, asin: r.asin, fnsku: r.fnsku, title: r.title, units: n, expiry: exp, dg: !!r.dg });
@@ -1320,6 +1362,40 @@ function openManualAdd(code) {
     if (!(units > 0)) return toast('Enter the quantity', true);
     run('addManual', { code: $('#manCode').value.trim(), units: units, title: $('#manTitle').value.trim(), note: $('#manNote').value.trim() }, 'Added to To dispatch')
       .then(function (res) { S.tab = 'house'; render(); openRow(res.row); });
+  };
+}
+/* ---------- compact "Add to box" on the product page ---------- */
+function compatBoxes(r) {
+  return S.board.boxes.filter(function (b) { return b.status !== 'Shipped' && (!b.lines.length || boxDg(b) === !!r.dg); })
+    .sort(function (a, b) { return a.no - b.no; });
+}
+function quickBoxHtml(r) {
+  if (!isReadyToPack(r)) return '';
+  var bs = compatBoxes(r);
+  var h = '<div class="box"><h3>📦 Add to a box</h3>';
+  if (!bs.length) return h + '<div class="meta">No open ' + (r.dg ? 'DG ' : '') + 'boxes yet. <button class="btn small" onclick="closeSheet();S.tab=\'boxes\';render();newBox()">+ New box</button></div></div>';
+  return h + '<div class="row" style="align-items:flex-end">' +
+    '<div class="field" style="flex:2;min-width:140px"><label>Box</label><select id="qbBox">' + bs.map(function (b) { return '<option value="' + b.id + '">' + esc(boxName(b)) + (boxDg(b) ? ' (DG)' : '') + ' – ' + b.lines.reduce(function (t, l) { return t + l.units; }, 0) + ' units</option>'; }).join('') + '</select></div>' +
+    '<div class="field" style="max-width:90px"><label>Units</label><input id="qbUnits" type="number" inputmode="numeric" min="1" value="' + r.readyLoose + '"></div>' +
+    '<div class="field" style="flex:1;min-width:140px"><label>Use-by' + (r.expiryRequired ? ' <b style="color:var(--bad)">*</b>' : '') + '</label><input id="qbExp" type="date" value="' + isoDay(r.expiry) + '"></div>' +
+    '<button class="btn ok" id="qbAdd" style="margin-bottom:10px">Add</button></div>' +
+    '<div class="meta">' + r.readyLoose + ' labelled unit' + (r.readyLoose === 1 ? '' : 's') + ' ready. Use-by must leave at least ' + (r.minShelfDays || 90) + ' days.</div></div>';
+}
+function bindQuickBox(r) {
+  var bt = $('#qbAdd'); if (!bt) return;
+  bt.onclick = function () {
+    var b = boxBy($('#qbBox').value), n = Math.floor(Number($('#qbUnits').value) || 0), exp = ukDate($('#qbExp').value);
+    if (!b) return toast('Pick a box', true);
+    if (n < 1) return toast('How many units?', true);
+    if (n > r.readyLoose) return toast('Only ' + r.readyLoose + ' labelled and waiting', true);
+    if (r.expiryRequired && !exp) return toast('Amazon needs a use-by date for this product', true);
+    if (exp) { var sl = shelfCheck(r, exp); if (sl) return toast(sl, true); }
+    if (b.lines.length && boxDg(b) !== !!r.dg) return toast('DG and normal products can\'t share a box', true);
+    var lid = 'tmpL' + Date.now();
+    qsave('addBoxLine', { boxId: b.id, row: r.row, asin: r.asin, units: n, expiry: exp, by: S.who }, function () {
+      b.lines.push({ id: lid, row: r.row, asin: r.asin, fnsku: r.fnsku, title: r.title, units: n, expiry: exp, dg: !!r.dg });
+      rowUnits(r.row, n);
+    }, 'Added ' + n + ' to ' + boxName(b)).then(function (res) { if (res && res.id) idMap[lid] = res.id; });
   };
 }
 function labelled(r, on, msg) {
