@@ -1221,17 +1221,18 @@ function zipStore(files) { // files: [[name, string]] -> Blob (no compression)
       dosD = ((dt.getFullYear() - 1980) << 9) | ((dt.getMonth() + 1) << 5) | dt.getDate();
   files.forEach(function (f) {
     var nm = enc.encode(f[0]), data = typeof f[1] === 'string' ? enc.encode(f[1]) : f[1], crc = crc32(data);
+    var body = f[2] || data, meth = f[2] ? 8 : 0; // f[2] = deflated bytes (optional)
     var h = new DataView(new ArrayBuffer(30));
-    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, meth, true);
     h.setUint16(10, dosT, true); h.setUint16(12, dosD, true); h.setUint32(14, crc, true);
-    h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, nm.length, true); h.setUint16(28, 0, true);
-    parts.push(h.buffer, nm, data);
+    h.setUint32(18, body.length, true); h.setUint32(22, data.length, true); h.setUint16(26, nm.length, true); h.setUint16(28, 0, true);
+    parts.push(h.buffer, nm, body);
     var c = new DataView(new ArrayBuffer(46));
-    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, 0, true);
-    c.setUint16(12, dosT, true); c.setUint16(14, dosD, true); c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true);
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, meth, true);
+    c.setUint16(12, dosT, true); c.setUint16(14, dosD, true); c.setUint32(16, crc, true); c.setUint32(20, body.length, true); c.setUint32(24, data.length, true);
     c.setUint16(28, nm.length, true); c.setUint32(42, off, true);
     central.push(c.buffer, nm);
-    off += 30 + nm.length + data.length;
+    off += 30 + nm.length + body.length;
   });
   var csize = central.reduce(function (t, p) { return t + (p.byteLength || p.length); }, 0);
   var e = new DataView(new ArrayBuffer(22));
@@ -1374,7 +1375,7 @@ async function fillAmazonPackList(buf, d) {
       if (!it) { report.notInApp.push(sku); return; }
       seen[sku.toUpperCase()] = 1; report.matched.push(sku);
       var tot = 0;
-      d.boxes.forEach(function (b, i) { var q = it.perBox[b.id] || 0; tot += q; set(r, boxCol(i), q); });
+      d.boxes.forEach(function (b, i) { var q = it.perBox[b.id] || 0; tot += q; if (q) set(r, boxCol(i), q); });
       if (rows[r].cells.K) { rows[r].cells.K = rows[r].cells.K.replace(/<v>[\s\S]*?<\/v>/, '<v>' + tot + '</v>'); rows[r].dirty = true; }
       if (expected && expected !== tot) report.qtyDiff.push(sku + ': Amazon expects ' + expected + ', boxes have ' + tot);
     });
@@ -1384,6 +1385,15 @@ async function fillAmazonPackList(buf, d) {
       if (dims.width && b.w) set(dims.width, c, Number(b.w));
       if (dims.length && b.l) set(dims.length, c, Number(b.l));
       if (dims.height && b.h) set(dims.height, c, Number(b.h));
+    });
+    nums.forEach(function (r) {
+      Object.keys(rows[r].cells).forEach(function (col) {
+        var c = rows[r].cells[col], fm = c.match(/<f>IF\(\$?M\$?(\d+)(?:>|&gt;)=(\d+),(?:"|&quot;)([\s\S]*?)(?:"|&quot;),(?:"|&quot;)(?:"|&quot;)\)<\/f>/);
+        if (!fm) return;
+        var val = nBoxes >= Number(fm[2]) ? fm[3] : '', st = (c.match(/ s="(\d+)"/) || [])[1];
+        rows[r].cells[col] = '<c r="' + col + r + '"' + (st != null ? ' s="' + st + '"' : '') + ' t="str">' + c.match(/<f>[\s\S]*?<\/f>/)[0] + '<v>' + val + '</v></c>';
+        rows[r].dirty = true;
+      });
     });
     var out = xml;
     nums.forEach(function (r) { if (rows[r].dirty) out = out.replace(rows[r].xml, rebuildRow(rows[r], r, rows[r].cells)); });
@@ -1396,6 +1406,12 @@ async function fillAmazonPackList(buf, d) {
   }
   if (!report.sheets) throw new Error('This doesn\'t look like Amazon\'s box contents file. In Send to Amazon, download the Excel file for box contents and pick that one.');
   d.items.forEach(function (it) { if (it.sku && !seen[it.sku.trim().toUpperCase()]) report.notInFile.push(it.sku); });
+  if (typeof CompressionStream !== 'undefined') { // compress like a normal Excel file
+    for (var z = 0; z < files.length; z++) {
+      var raw = typeof files[z][1] === 'string' ? new TextEncoder().encode(files[z][1]) : files[z][1];
+      files[z] = [files[z][0], raw, new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer())];
+    }
+  }
   return { blob: zipStore(files), report: report };
 }
 function pickAmazonPackList() {
