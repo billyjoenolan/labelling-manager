@@ -84,6 +84,20 @@
   .chip.ship { background:#ede9fe; color:#5b21b6; }
   .btn.shipadd { background:#6d28d9; color:#fff; }
   .grp.grey { --pc:#64748b; --pbg:#f1f5f9; }
+  .rndlbl { display:inline-flex; align-items:center; gap:6px; font-size:14px; font-weight:600; margin-top:6px; cursor:pointer; }
+  .rndlbl input { width:20px; height:20px; }
+  .gstep { display:flex; gap:12px; padding:12px; border-top:1px solid #e9d5ff; }
+  .gstep.gdone { opacity:.55; }
+  .gnum { flex:none; width:42px; height:42px; border-radius:50%; background:#6d28d9; color:#fff; font-size:22px; font-weight:800; display:flex; align-items:center; justify-content:center; }
+  .gstep.gdone .gnum { background:#16a34a; }
+  .gbody { flex:1; font-size:15px; line-height:1.4; }
+  .gtitle { font-weight:800; font-size:16px; margin-bottom:2px; }
+  .gbig { margin-top:8px; padding:10px; border-radius:10px; background:#7c2d12; color:#fff; font-size:18px; text-align:center; }
+  .gwarn { margin-top:6px; color:var(--bad); font-weight:600; }
+  .gmist { margin:6px 12px 12px; padding:12px; border:2px solid var(--bad); border-radius:12px; background:#fef2f2; font-size:14px; }
+  .gmist ul { margin:6px 0; padding-left:18px; }
+  .card.bxready { background:#dcfce7; border-color:#16a34a; }
+  .card.bxpacking { background:#fef3c7; border-color:#d97706; }
   .sectionhead { padding:14px 14px 8px; color:#334155; font-size:12px; text-transform:uppercase; letter-spacing:.06em; font-weight:800; display:flex; align-items:center; gap:8px; }
   .sectionhead .grow { flex:1; }
   /* sheets */
@@ -308,6 +322,14 @@ function loadBoard(silent, fresh) {
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]; }); }
 function $(sel, root) { return (root || document).querySelector(sel); }
 function ukDate(iso) { var m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/); return m ? m[3] + '/' + m[2] + '/' + m[1] : (iso || ''); }
+/* "Random date" tick: picks a use-by about 18 months away for undated items */
+function rndTick(id) { return '<label class="rndlbl"><input type="checkbox" class="rndDate" data-for="' + id + '"> Random date</label>'; }
+function randomIso() { var d = new Date(Date.now() + (535 + Math.floor(Math.random() * 31)) * 86400000); return d.toISOString().slice(0, 10); }
+document.addEventListener('change', function (e) {
+  var t = e.target; if (!t || !t.classList || !t.classList.contains('rndDate')) return;
+  var inp = document.getElementById(t.getAttribute('data-for')); if (!inp) return;
+  inp.value = t.checked ? randomIso() : ''; inp.dispatchEvent(new Event('change', { bubbles: true }));
+});
 function isoDay(uk) { var m = String(uk || '').replace(/^'/, '').match(/^(\d{2})\/(\d{2})\/(\d{4})$/); return m ? m[3] + '-' + m[2] + '-' + m[1] : ''; }
 /** '' if the use-by date leaves enough shelf life for Amazon, otherwise the reason it can't be sent. */
 function shelfCheck(r, uk) {
@@ -617,16 +639,20 @@ function boxName(b) { var n = String((b && b.note) || '').trim(); return n || ('
 function isWaiting(r) { return r.loose > 0 || r.boxedNotShipped > 0; }
 function houseHtml() {
   var all = S.board.rows.filter(isWaiting).filter(matchesQ).sort(sortRecent);
-  var ready = all.filter(function (r) { return r.readyLoose > 0 || r.boxedNotShipped > 0; });
+  var ready = all.filter(function (r) { return r.readyLoose > 0; });
+  var inBox = all.filter(function (r) { return r.boxedNotShipped > 0; });
   var todo = all.filter(function (r) { return r.needLabels > 0; });
-  var units = function (rows, lab) { return rows.reduce(function (t, r) { return t + (lab ? r.needLabels : r.readyLoose + r.boxedNotShipped); }, 0); };
+  var units = function (rows, k) { return rows.reduce(function (t, r) { return t + (k === 'lab' ? r.needLabels : k === 'box' ? r.boxedNotShipped : r.readyLoose); }, 0); };
   var html = '<div class="row" style="margin:0 0 12px"><button class="btn primary" id="manualAddBtn" onclick="openManualAdd()" style="width:100%">➕ Add stock by hand (not from a delivery)</button></div>';
-  html += panelHtml('green', '✅', 'Waiting to dispatch', nProducts(ready.length) + ' · ' + units(ready) + ' units',
-    'Labelled and ready to go in a box. They leave this list when their box is ticked Shipped.', ready, 'house',
-    'Nothing labelled and waiting. Received stock appears here once its labels are printed.');
-  html += panelHtml('orange', '🏷️', 'Labels still to print', nProducts(todo.length) + ' · ' + units(todo, true) + ' units',
-    'Received at the house but not labelled yet. Print the labels and they move up to Waiting to dispatch.', todo, 'house',
+  html += panelHtml('orange', '🏷️', 'Labels to print', nProducts(todo.length) + ' · ' + units(todo, 'lab') + ' units',
+    'Received at the house but not labelled yet. Print the labels and they move down to Waiting to box.', todo, 'house',
     'Nothing waiting for labels.');
+  html += panelHtml('green', '✅', 'Waiting to box', nProducts(ready.length) + ' · ' + units(ready) + ' units',
+    'Labelled and not in a box yet.', ready, 'house',
+    'Nothing labelled and waiting. Received stock appears here once its labels are printed.');
+  html += panelHtml('purple', '📦', 'Box', nProducts(inBox.length) + ' · ' + units(inBox, 'box') + ' units',
+    'Already in a box. They leave this list when their box is ticked Shipped.', inBox, 'house',
+    'Nothing in a box yet.');
   return html;
 }
 
@@ -680,7 +706,7 @@ function productHtml(r) {
       '<div class="field"><label>Damaged ' + unitWord + '</label><input class="big" id="rcvDmg" type="number" inputmode="numeric" min="0" placeholder="0"></div></div>' +
       (r.packSize > 1 ? '<div class="meta" id="packCalc" style="margin:-4px 0 8px"></div>' : '') +
       '<div id="dmgPhotos" style="display:none" class="field"><label>Photos of the damage (for the refund claim)</label><div class="row"><button class="btn small" id="dmgPhotoBtn">📷 Add photos</button></div><div class="photos" id="dmgPhotoList"></div></div>' +
-      '<div class="field"><label>Use-by / expiry date' + (r.expiryRequired ? ' <b style="color:var(--bad)">– Amazon needs this</b>' : ' (if it has one)') + '</label><input id="rcvExp" type="date" value="' + isoDay(r.expiry) + '"></div>' +
+      '<div class="field"><label>Use-by / expiry date' + (r.expiryRequired ? ' <b style="color:var(--bad)">– Amazon needs this</b>' : ' (if it has one)') + '</label><input id="rcvExp" type="date" value="' + isoDay(r.expiry) + '">' + rndTick('rcvExp') + '</div>' +
       '<div class="field"><label>Note (optional)</label><input id="rcvNote" placeholder="e.g. box crushed, 2 tins dented"></div>' +
       '<label style="display:flex;gap:10px;align-items:flex-start;margin-bottom:12px;font-size:14px"><input type="checkbox" id="rcvClose" style="width:20px;height:20px;flex:none;margin-top:1px"> <span>Nothing else is coming for this order line (flag any shortfall)</span></label>' +
       '<button class="btn ok" style="width:100%" id="rcvSave">Save received</button></div>';
@@ -755,6 +781,8 @@ function bindProduct(r) {
   addPhoto.onclick = function () { pickPhotos(false).then(function (f) { if (!f.length) return; uploadFiles(f, 'product', r.asin).then(function () { toast('Photo saved'); loadBoard(true); }); }); };
   var good = $('#rcvGood'), dmg = $('#rcvDmg');
   if (good) {
+    good.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); var x = $('#rcvExp'); if (x) { x.focus(); } else $('#rcvSave').click(); } });
+    if ($('#rcvExp')) $('#rcvExp').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); $('#rcvSave').click(); } });
     var upd = function () {
       $('#dmgPhotos').style.display = Number(dmg.value) > 0 ? 'block' : 'none';
       if (r.packSize > 1) {
@@ -799,8 +827,8 @@ function bindProduct(r) {
     var save = code !== r.fnsku ? run('saveProduct', { asin: r.asin, fnsku: code, packSize: r.packSize, packNote: r.packNote, by: S.who }) : Promise.resolve();
     save.then(function () {
       printLabels(code, r.title, n);
-      // Printing labels counts as labelled, so the product moves to Waiting to dispatch.
-      if (!r.labelled) return labelled(r, true, 'Labels printed – moved to Waiting to dispatch');
+      // Printing labels counts as labelled, so the product moves to Waiting to box.
+      if (!r.labelled) return labelled(r, true, 'Labels printed – moved to Waiting to box');
       if (code !== r.fnsku) loadBoard(true);
     });
   };
@@ -1077,7 +1105,8 @@ function boxesHtml() {
   var boxes = S.board.boxes.slice().sort(function (a, b) { return a.no - b.no; });
   var open = boxes.filter(function (b) { return b.status !== 'Shipped'; });
   var shipped = boxes.filter(function (b) { return b.status === 'Shipped'; });
-  var h = shipmentPanel(open);
+  var h = '<label class="rndlbl" style="margin:4px 12px 0;font-size:15px"><input type="checkbox" ' + (guideOn() ? 'checked ' : '') + 'onchange="setGuide(this.checked)"> Enhanced shipment support (step-by-step guide)</label>';
+  h += guideOn() ? guideHtml() : shipmentPanel(open);
   h += '<div class="sectionhead"><span class="grow">Boxes being packed (' + open.length + ')</span>' +
     '<button class="btn small primary" onclick="newBox()">+ New box</button></div>';
   if (!open.length) h += '<div class="empty">No open boxes. Tap “New box”, write the number on the box, and add what goes in it.</div>';
@@ -1092,7 +1121,8 @@ function boxCard(b) {
   var units = b.lines.reduce(function (s, l) { return s + l.units; }, 0);
   var dims = (b.l && b.w && b.h) ? b.l + '×' + b.w + '×' + b.h + ' cm' : 'no size';
   var chip = b.status === 'Shipped' ? '<span class="chip">Shipped ' + esc(b.shippedAt) + '</span>' : (b.status === 'Ready' ? '<span class="chip ok">Ready</span>' : '<span class="chip warn">Packing</span>');
-  return '<div class="card" onclick="openBox(\'' + b.id + '\')"><div class="thumb" style="font-size:26px;font-weight:800;color:#344054">' + b.no + '</div><div class="body">' +
+  var tint = b.status === 'Ready' ? ' bxready' : b.status === 'Shipped' ? '' : ' bxpacking';
+  return '<div class="card' + tint + '" onclick="openBox(\'' + b.id + '\')"><div class="thumb" style="font-size:26px;font-weight:800;color:#344054">' + b.no + '</div><div class="body">' +
     '<div class="t">' + esc(boxName(b)) + '</div><div class="meta">' + b.lines.length + ' products · ' + units + ' units · ' + (b.weight ? b.weight + ' kg' : 'no weight') + ' · ' + dims + '</div>' +
     '<div class="chips">' + chip + (boxDg(b) ? '<span class="chip bad">⚠ DG box – paid shipping</span>' : '') + (b.inShipment ? '<span class="chip ship">📤 In shipment</span>' : '') + '</div>' +
     (b.status === 'Shipped' ? '' : '<div class="row" style="margin-top:8px"><button class="btn small ' + (b.inShipment ? '' : 'shipadd') + '" onclick="event.stopPropagation();toggleShipment(\'' + b.id + '\',' + !b.inShipment + ')">' +
@@ -1107,6 +1137,47 @@ function toggleShipment(id, on) {
 }
 function shipmentBoxes() {
   return S.board.boxes.filter(function (b) { return b.inShipment && b.status !== 'Shipped'; }).sort(function (a, b) { return a.no - b.no; });
+}
+/* ---- Enhanced shipment support: step-by-step guide (per person, per device) ---- */
+function guideKey(k) { return 'lm_guide_' + k + '_' + (S.who || ''); }
+function guideOn() { try { return localStorage.getItem(guideKey('on')) === '1'; } catch (e) { return false; } }
+function setGuide(on) { try { localStorage.setItem(guideKey('on'), on ? '1' : '0'); } catch (e) {} render(); }
+function guideDone() { try { return JSON.parse(localStorage.getItem(guideKey('done')) || '{}'); } catch (e) { return {}; } }
+function guideTick(n, on) { var d = guideDone(); d[n] = on; try { localStorage.setItem(guideKey('done'), JSON.stringify(d)); } catch (e) {} render(); }
+function guideReset() { try { localStorage.removeItem(guideKey('done')); } catch (e) {} render(); }
+function guideFill() { S.ship = shipmentData(); if (!S.ship.boxes.length) return toast('Add boxes to the shipment first (step 2)', true); pickAmazonPackList(); }
+function guideHtml() {
+  var sb = shipmentBoxes(), n = sb.length, done = guideDone(), d = shipmentData();
+  var steps = [
+    ['App – Boxes', 'Check each box below has its products, weight, size and use-by dates.' +
+      (d.warn.length ? '<div class="gwarn">' + d.warn.map(esc).join('<br>') + '</div>' : '')],
+    ['App – Build shipment', 'Tap <b>➕ Add box to shipment</b> on each box going out (' + n + ' added so far). Then tap the button below and press <b>⬇ Download Amazon Excel</b>.' +
+      (n ? '<div class="gbig">Remember: choose <b>' + n + ' box' + (n === 1 ? '' : 'es') + '</b> in Seller Central</div>' : '') +
+      '<div class="row" style="margin-top:8px"><button class="btn primary" onclick="buildShipment()">📦 Build shipment</button></div>'],
+    ['Seller Central', 'Open Send to Amazon, choose <b>Upload a file</b> and pick the Excel file from step 2 (it starts <b>Send-to-Amazon-inventory</b>).' +
+      '<div class="row" style="margin-top:8px"><a class="btn primary" href="https://sellercentral.amazon.co.uk/fba/sendtoamazon" target="_blank" rel="noopener">🔗 Open Send to Amazon</a></div>'],
+    ['Seller Central – Step 1b', 'Choose <b>Multiple boxes will be needed</b> (or one box), enter <b>' + (n || 'the number of') + '</b> boxes, choose the <b>Excel file upload</b> option and tap <b>Download Excel file</b>.'],
+    ['App – Fill Amazon\'s box file', 'Tap the button and pick the file you just downloaded from <b>Amazon</b> (not one from this app).' +
+      '<div class="row" style="margin-top:8px"><button class="btn primary" onclick="guideFill()">📂 Fill Amazon\'s box file</button></div><div id="packResult"></div>'],
+    ['Seller Central', 'Upload the file whose name ends <b>-filled</b>.'],
+    ['Seller Central', 'Confirm placement and the carrier, then print the box labels and stick one on each box.'],
+    ['App – Shipped', 'When the boxes are collected, tick them all as Shipped.' +
+      '<div class="row" style="margin-top:8px"><button class="btn ok" onclick="shipAllInShipment()">✓ Tick all ' + n + ' box' + (n === 1 ? '' : 'es') + ' as Shipped</button></div>']
+  ];
+  var h = '<div class="grp purple"><div class="phead"><span class="ptitle">🧭 Send a shipment – step by step</span><span class="pcount">' +
+    steps.filter(function (x, i) { return done[i + 1]; }).length + ' of ' + steps.length + ' done</span></div>';
+  steps.forEach(function (st, i) {
+    var k = i + 1, ok = !!done[k];
+    h += '<div class="gstep' + (ok ? ' gdone' : '') + '"><div class="gnum">' + k + '</div><div class="gbody"><div class="gtitle">' + esc(st[0]) + '</div><div>' + st[1] + '</div>' +
+      '<label class="rndlbl"><input type="checkbox" ' + (ok ? 'checked ' : '') + 'onchange="guideTick(' + k + ',this.checked)"> Done</label></div></div>';
+  });
+  h += '<div class="gmist"><b>Common mistakes</b><ul>' +
+    '<li>Uploading the wrong file at step 6. Upload Amazon\'s file that ends <b>-filled</b>, not the inventory file and not a "Box-contents" table.</li>' +
+    '<li>The number of boxes in Seller Central doesn\'t match the app (' + (n || '?') + '). Choose the same number, download Amazon\'s file again and fill it again.</li>' +
+    '<li>A box with no weight or size. Fix it in the box first.</li></ul>' +
+    'If Amazon shows an error, send Billy a screenshot of it.</div>' +
+    '<div style="padding:0 12px 14px"><button class="btn small" onclick="guideReset()">↺ Start a new shipment (clear the ticks)</button></div></div>';
+  return h;
 }
 function shipmentPanel(open) {
   var sb = shipmentBoxes();
@@ -1182,8 +1253,8 @@ function buildShipment() {
     '<div class="meta" style="margin-bottom:8px">When Amazon asks about packing, pick <b>' + d.boxes.length + '</b> as the number of boxes and download Amazon\'s Excel file. Then tap <b>Fill Amazon\'s box file</b> and choose that file. The app fills in the units, weights and sizes and gives you a new file ending <b>-filled</b> to upload. Box numbers: ' +
     d.boxes.map(function (b, i) { return 'Box ' + (i + 1) + ' = ' + esc(boxName(b)); }).join(', ') + '.</div>' +
     '<div class="row" style="margin-bottom:10px"><button class="btn primary" onclick="pickAmazonPackList()">📂 Fill Amazon\'s box file</button></div><div id="packResult"></div>' +
-    tableHtml(d.boxHdr, d.boxRows) +
-    '<div class="row" style="margin-top:10px"><button class="btn" onclick="downloadShip(\'box\')">⬇ Download as Excel</button><button class="btn" onclick="copyShip(\'box\')">📋 Copy table</button></div></div>';
+    '<div class="meta" style="margin:6px 0">For checking only (don\'t upload this table):</div>' + tableHtml(d.boxHdr, d.boxRows) +
+    '<div class="row" style="margin-top:10px"><button class="btn" onclick="copyShip(\'box\')">📋 Copy table</button></div></div>';
   if (S.who === 'Billy') h += '<div class="box"><h3>Step 3 – When the shipment is booked</h3><button class="btn ok" onclick="shipAllInShipment()">✓ Tick all ' + d.boxes.length + ' boxes as Shipped</button></div>';
   showSheet(h);
 }
@@ -1433,9 +1504,10 @@ function pickAmazonPackList() {
   document.body.appendChild(inp); inp.click(); setTimeout(function () { inp.remove(); }, 60000);
 }
 function shipAllInShipment() {
-  var sb = shipmentBoxes(); if (!confirm('Tick all ' + sb.length + ' boxes as Shipped? They disappear from the lists.')) return;
+  var sb = shipmentBoxes(); if (!sb.length) return toast('No boxes in the shipment', true); if (!confirm('Tick all ' + sb.length + ' boxes as Shipped? They disappear from the lists.')) return;
   closeSheet();
   sb.forEach(function (b) { shipBox(b.id, true, ''); });
+  try { localStorage.removeItem(guideKey('done')); } catch (e) {}
   toast('Shipment marked shipped');
 }
 function newBox() {
@@ -1479,7 +1551,7 @@ function openBox(id) {
       (pick ? '' : '<option value="">– choose a product –</option>') +
       loose.map(function (r) { return '<option value="' + r.row + '"' + (r.row === pick ? ' selected' : '') + '>' + (r.dg ? '⚠ DG – ' : '') + esc(r.title.slice(0, 70)) + ' — ' + r.readyLoose + ' ready</option>'; }).join('') + '</select></div>' +
       '<div class="row"><div class="field" style="max-width:130px"><label>Units</label><input id="blUnits" class="big" type="number" inputmode="numeric" min="1" value="' + (picked ? picked.readyLoose : '') + '"></div>' +
-      '<div class="field"><label>Expiry / best before' + (picked && picked.expiryRequired ? ' <b style="color:var(--bad)">– Amazon needs this</b>' : ' (only if dated)') + '</label><input id="blExp" type="date" value="' + (picked ? isoDay(picked.expiry) : '') + '"></div></div>' +
+      '<div class="field"><label>Expiry / best before' + (picked && picked.expiryRequired ? ' <b style="color:var(--bad)">– Amazon needs this</b>' : ' (only if dated)') + '</label><input id="blExp" type="date" value="' + (picked ? isoDay(picked.expiry) : '') + '">' + rndTick('blExp') + '</div></div>' +
       '<div id="blCheck" style="margin:0 0 10px"></div><button class="btn primary" id="blAdd">Add to ' + esc(boxName(b)) + '</button>' : '<div class="meta">Nothing is ready to pack. Stock must be received and marked as labelled first.</div>') +
       (notLabelled.length ? '<div class="meta" style="margin-top:10px">' + notLabelled.length + ' received product' + (notLabelled.length === 1 ? ' is' : 's are') + ' not in the list because their labels are not done yet or they are not on Seller Central (see To dispatch → Labels still to print).</div>' : '') + '</div>';
   }
@@ -1555,7 +1627,7 @@ function openBox(id) {
   if ($('#bxShipAdd')) $('#bxShipAdd').onclick = function () { toggleShipment(b.id, !b.inShipment); };
   if ($('#bxDel')) $('#bxDel').onclick = function () {
     var n = b.lines.reduce(function (t, l) { return t + l.units; }, 0);
-    var msg = b.lines.length ? 'Delete ' + boxName(b) + ' and take out all ' + n + ' units (' + b.lines.length + ' product' + (b.lines.length === 1 ? '' : 's') + ')? They go back to Waiting to dispatch.' : 'Delete ' + boxName(b) + '?';
+    var msg = b.lines.length ? 'Delete ' + boxName(b) + ' and take out all ' + n + ' units (' + b.lines.length + ' product' + (b.lines.length === 1 ? '' : 's') + ')? They go back to Waiting to box.' : 'Delete ' + boxName(b) + '?';
     if (!confirm(msg)) return;
     closeSheet();
     qsave('deleteBox', { id: b.id }, function () {
@@ -1610,7 +1682,7 @@ function quickBoxHtml(r) {
   return h + '<div class="row" style="align-items:flex-end">' +
     '<div class="field" style="flex:2;min-width:140px"><label>Box</label><select id="qbBox">' + bs.map(function (b) { return '<option value="' + b.id + '">' + esc(boxName(b)) + (boxDg(b) ? ' (DG)' : '') + ' – ' + b.lines.reduce(function (t, l) { return t + l.units; }, 0) + ' units</option>'; }).join('') + '</select></div>' +
     '<div class="field" style="max-width:90px"><label>Units</label><input id="qbUnits" type="number" inputmode="numeric" min="1" value="' + r.readyLoose + '"></div>' +
-    '<div class="field" style="flex:1;min-width:140px"><label>Use-by' + (r.expiryRequired ? ' <b style="color:var(--bad)">*</b>' : '') + '</label><input id="qbExp" type="date" value="' + isoDay(r.expiry) + '"></div>' +
+    '<div class="field" style="flex:1;min-width:140px"><label>Use-by' + (r.expiryRequired ? ' <b style="color:var(--bad)">*</b>' : '') + '</label><input id="qbExp" type="date" value="' + isoDay(r.expiry) + '">' + rndTick('qbExp') + '</div>' +
     '<button class="btn ok" id="qbAdd" style="margin-bottom:10px">Add</button></div>' +
     '<div class="meta">' + r.readyLoose + ' labelled unit' + (r.readyLoose === 1 ? '' : 's') + ' ready. Use-by must leave at least ' + (r.minShelfDays || 90) + ' days.</div></div>';
 }
