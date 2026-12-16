@@ -1244,6 +1244,16 @@ function buildShipment() {
   S.ship = d; S.openBox = null; S.openRow = null;
   var h = '<div class="top"><div class="h">📦 Build shipment – ' + d.boxes.length + ' box' + (d.boxes.length === 1 ? '' : 'es') + '</div><button class="btn small" onclick="closeSheet()">✕</button></div>';
   if (d.warn.length) h += '<div class="box" style="border:2px solid var(--bad)"><h3 style="color:var(--bad)">⚠ Fix before uploading</h3><ul style="margin:0;padding-left:18px">' + d.warn.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ul></div>';
+  if (S.who === 'Billy') {
+    var sentTo = d.boxes.filter(function (b) { return b.amazonPlan; });
+    h += '<div class="box" style="border:2px solid #6d28d9"><h3>🚀 Send everything to Amazon</h3>' +
+      '<div class="meta" style="margin-bottom:8px">One tap sends Amazon a <b>draft</b> shipment with the SKUs, quantities, expiry dates and each box\'s contents, weight and size. ' +
+      'Nothing is booked or charged. Then open it in Send to Amazon, choose the carrier, book it and print the labels there.</div>' +
+      (sentTo.length ? '<div class="meta" style="color:var(--bad);margin-bottom:8px">Already sent: ' + sentTo.map(function (b) { return esc(boxName(b)); }).join(', ') + ' (draft ' + esc(sentTo[0].amazonPlan) + ').</div>' : '') +
+      '<div class="row"><button class="btn primary" id="amzSendBtn" style="font-size:17px" onclick="sendToAmazon(false)"' + (d.warn.length ? ' disabled title="Fix the problems above first"' : '') + '>🚀 Send to Amazon (' + d.boxes.length + ' box' + (d.boxes.length === 1 ? '' : 'es') + ')</button></div>' +
+      '<div id="amzSendOut" style="margin-top:10px"></div></div>' +
+      '<div class="meta" style="margin:4px 0 8px"><b>Backup:</b> if the button above can\'t do it, use the two Excel files below instead.</div>';
+  }
   h += '<div class="box"><h3>Step 1 – Products and quantities</h3>' +
     '<div class="meta" style="margin-bottom:8px">In Seller Central: <b>Send to Amazon → Create new → Upload a file</b>. Tap <b>Download Amazon Excel</b> below and upload that file as it is. It is Amazon\'s own template with your SKUs, quantities and use-by dates filled in.</div>' +
     tableHtml(d.skuHdr, d.skuRows) +
@@ -1257,6 +1267,58 @@ function buildShipment() {
     '<div class="row" style="margin-top:10px"><button class="btn" onclick="copyShip(\'box\')">📋 Copy table</button></div></div>';
   if (S.who === 'Billy') h += '<div class="box"><h3>Step 3 – When the shipment is booked</h3><button class="btn ok" onclick="shipAllInShipment()">✓ Tick all ' + d.boxes.length + ' boxes as Shipped</button></div>';
   showSheet(h);
+}
+/* ---- Send to Amazon by the app (draft only: Billy books the carrier and prints labels in Seller Central) ---- */
+var amzArmed = 0;
+function amzOut(html) { var el = document.getElementById('amzSendOut'); if (el) el.innerHTML = html; }
+function sendToAmazon(force) {
+  var d = S.ship || shipmentData();
+  if (d.warn.length) return toast('Fix the problems at the top first', true);
+  var btn = document.getElementById('amzSendBtn');
+  if (!force && Date.now() - amzArmed > 8000) {   // two taps, so it is never sent by accident
+    amzArmed = Date.now();
+    if (btn) btn.textContent = '✋ Tap again to send ' + d.boxes.length + ' box' + (d.boxes.length === 1 ? '' : 'es') + ' to Amazon';
+    return;
+  }
+  amzArmed = 0;
+  if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
+  amzOut('<div class="meta">⏳ Checking the boxes and starting…</div>');
+  call('amzShip', { boxIds: d.boxes.map(function (b) { return realId(b.id); }), force: !!force }).then(function (r) {
+    if (r.needForce) {
+      if (btn) { btn.disabled = false; btn.textContent = '🚀 Send to Amazon'; }
+      return amzOut('<div class="meta" style="color:var(--bad)">' + esc(r.text) + '</div><div class="row" style="margin-top:6px"><button class="btn" onclick="sendToAmazon(true)">Send again anyway</button></div>');
+    }
+    amzPoll(r, 0);
+  }, function (e) {
+    if (btn) { btn.disabled = false; btn.textContent = '🚀 Try again'; }
+    amzOut('<div class="meta" style="color:var(--bad);white-space:pre-line">⚠ ' + esc(e.message) + '</div>');
+  });
+}
+function amzPoll(r, n) {
+  var btn = document.getElementById('amzSendBtn');
+  var stal = 'https://sellercentral.amazon.co.uk/fba/sendtoamazon?wf=' + encodeURIComponent(r.planId || '');
+  var links = '<div class="row" style="margin-top:8px"><a class="btn primary" href="' + stal + '" target="_blank" rel="noopener">🔗 Open the draft in Send to Amazon</a>' +
+    '<a class="btn" href="https://sellercentral.amazon.co.uk/fba/sendtoamazon" target="_blank" rel="noopener">Send to Amazon list</a></div>';
+  if (r.error) {
+    if (btn) { btn.disabled = false; btn.textContent = '🚀 Try again'; }
+    return amzOut('<div class="meta" style="color:var(--bad);white-space:pre-line">⚠ ' + esc(r.error) + '</div>' +
+      (r.planId ? '<div class="meta" style="margin-top:6px">Draft <b>' + esc(r.planName) + '</b> was made in Send to Amazon. Open it to finish by hand, or cancel it there.</div>' + links : ''));
+  }
+  if (r.done) {
+    if (btn) btn.textContent = '✅ Sent';
+    toast('Sent to Amazon ✓');
+    loadBoard(true, true);
+    return amzOut('<div class="packbig" style="font-size:18px;margin:0 0 6px">✅ Draft ready: ' + esc(r.planName) + '</div>' +
+      '<div class="meta">Amazon has the products, quantities, expiry dates and all box details. In Send to Amazon: check it, choose the carrier, book it and print the box labels. ' +
+      'Then come back and tick the boxes as Shipped.</div>' + links);
+  }
+  amzOut('<div class="meta">⏳ ' + esc(r.text) + ' <span style="opacity:.6">(' + (n * 4) + ' s)</span></div>');
+  if (n > 120) return amzOut('<div class="meta" style="color:var(--bad)">Amazon is taking very long. Check Send to Amazon for the draft ' + esc(r.planName || '') + '.</div>' + links);
+  setTimeout(function () {
+    call('amzShip', { jobId: r.jobId }).then(function (x) { amzPoll(x, n + 1); }, function (e) {
+      amzPoll({ jobId: r.jobId, planId: r.planId, planName: r.planName, text: r.text + ' (retrying: ' + e.message + ')' }, n + 1);
+    });
+  }, 4000);
 }
 function shipText(kind, withHdr, sep) {
   var d = S.ship || shipmentData(), hdr = kind === 'sku' ? d.skuHdr : d.boxHdr, rows = kind === 'sku' ? d.skuRows : d.boxRows;
