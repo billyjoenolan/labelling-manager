@@ -693,6 +693,7 @@ function productHtml(r) {
   else if (r.packNote) h += '<div class="notice blue">' + esc(r.packNote) + '</div>';
   if (r.fnsku && !onAmazon(r)) h += '<div class="notice bad"><b>⛔ Not on your Seller Central inventory</b>' + (r.listing === 'deleted' ? ' (the Amazon listing was deleted)' : ' (no Amazon listing)') +
     '.<br>Don\'t label or box it. Relist it on Amazon first, then set "Amazon listing" to Active in Product settings below.</div>';
+  if (prepNeeded(r)) h += '<div class="notice warn"><b>🫧 Prep needed: ' + esc(prepNeeded(r)) + '</b><br>Amazon\'s prep category for this product is ' + esc(prepLabel(r.prepCategory || r.amzPrep)) + '. Do this before labelling.</div>';
   if (isHazmat(r)) h += '<div class="notice warn"><b>⚠ Dangerous goods (DG)</b><br>Amazon classes this as dangerous goods. Check it is allowed in your shipment and pack it safely.</div>';
 
   // Receive
@@ -759,6 +760,9 @@ function productHtml(r) {
     '<div class="field"><label>Amazon SKU (for the shipment file)</label><input id="setSku" value="' + esc(r.sku || '') + '" placeholder="e.g. SF-ABC123-XYZ"></div>' +
     '<div class="row"><div class="field"><label>Amazon listing</label><select id="setListing">' +
     [['active', 'Active on Seller Central'], ['deleted', 'Deleted – don\'t box'], ['none', 'Not listed – don\'t box'], ['', 'Not checked']].map(function (o) { return '<option value="' + o[0] + '"' + ((r.listing || '') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></div></div>' +
+    '<div class="field"><label>Amazon prep category (sent with every shipment)</label><select id="setPrep">' +
+    PREP_CATS.map(function (o) { return '<option value="' + o[0] + '"' + (prepChoice(r) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>' +
+    '<div class="meta" style="margin-top:4px">' + prepAmazonText(r) + '</div></div>' +
     '<label style="display:flex;gap:10px;align-items:center;margin:4px 0 12px;font-size:15px"><input type="checkbox" id="setExp" style="width:20px;height:20px"' + (r.expiryRequired ? ' checked' : '') + '> Amazon needs an expiry date for this product</label>' +
     '<label style="display:flex;gap:10px;align-items:center;margin:4px 0 12px;font-size:15px"><input type="checkbox" id="setDg" style="width:20px;height:20px"' + (r.dg ? ' checked' : '') + '> Dangerous goods (DG) – show the warning</label>' +
     '<button class="btn" id="setSave">Save settings</button></div>';
@@ -842,7 +846,7 @@ function bindProduct(r) {
     run('correctReceived', { row: r.row, asin: r.asin, received: g, damaged: d || 0, note: $('#fixNote').value, by: S.who }, 'Corrected. SAS sheet updated.').then(function () { loadBoard(true); });
   };
   $('#setSave').onclick = function () {
-    run('saveProduct', { asin: r.asin, fnsku: (fn.value || '').trim().toUpperCase(), packSize: $('#setPack').value, packNote: $('#setNote').value, sku: $('#setSku').value, listing: $('#setListing').value, expiryRequired: $('#setExp').checked, dg: $('#setDg').checked, minShelfDays: $('#setShelf').value, by: S.who }, 'Saved').then(function () { loadBoard(true); });
+    run('saveProduct', { asin: r.asin, fnsku: (fn.value || '').trim().toUpperCase(), packSize: $('#setPack').value, packNote: $('#setNote').value, sku: $('#setSku').value, listing: $('#setListing').value, expiryRequired: $('#setExp').checked, dg: $('#setDg').checked, minShelfDays: $('#setShelf').value, prepCategory: $('#setPrep').value !== prepChoice(r) ? $('#setPrep').value : undefined, by: S.who }, 'Saved').then(function () { loadBoard(true); });
   };
   document.querySelectorAll('[data-hide]').forEach(function (b) {
     b.onclick = function () {
@@ -1319,6 +1323,31 @@ function amzPoll(r, n) {
       amzPoll({ jobId: r.jobId, planId: r.planId, planName: r.planName, text: r.text + ' (retrying: ' + e.message + ')' }, n + 1);
     });
   }, 4000);
+}
+/* ---- Amazon prep categories (product settings) ---- */
+var PREP_CATS = [['NONE', 'No prep needed'], ['SMALL', 'Small (under 2 1/8 in / 5.4 cm)'], ['ADULT', 'Adult'], ['BABY', 'Baby'], ['FRAGILE', 'Fragile / glass'],
+  ['LIQUID', 'Liquids (non-glass)'], ['GRANULAR', 'Powder, pellets, granular'], ['PERFORATED', 'Perforated packaging'], ['SHARP', 'Sharp'],
+  ['TEXTILE', 'Apparel, fabric, plush, textiles'], ['HANGER', 'Apparel on hanger'], ['SET', 'Sold as set']];
+var PREP_TYPE_TEXT = { ITEM_BUBBLEWRAP: 'bubble wrap', ITEM_POLYBAGGING: 'poly bag', ITEM_BLACK_SHRINKWRAP: 'black / opaque bag', ITEM_TAPING: 'taping',
+  ITEM_BOXING: 'put in a box', ITEM_CAP_SEALING: 'seal the cap', ITEM_SUFFOSTK: 'suffocation warning sticker', ITEM_SETCREAT: 'make up the set',
+  ITEM_SETSTK: '"sold as set" sticker', ITEM_BLANKSTK: 'cover old barcodes', ITEM_RMOVHANG: 'remove hanger', ITEM_HANG_GARMENT: 'hang garment',
+  ITEM_DEBUNDLE: 'debundle', ITEM_SIOC: 'ships in own container' };
+function prepLabel(c) { var f = PREP_CATS.filter(function (o) { return o[0] === c; })[0]; return f ? f[1] : (c === 'FC_PROVIDED' ? 'set by Amazon' : c ? c.toLowerCase() : 'not set'); }
+function prepChoice(r) { return r.prepCategory || (r.amzPrep && r.amzPrep !== 'UNKNOWN' && PREP_CATS.some(function (o) { return o[0] === r.amzPrep; }) ? r.amzPrep : 'NONE'); }
+function prepNeeded(r) {
+  var t = String(r.amzPrepTypes || '').split(',').filter(function (x) { return x && x !== 'ITEM_NO_PREP' && x !== 'ITEM_LABELING'; });
+  if (r.prepCategory && r.prepCategory !== r.amzPrep) t = (PREP_DEFAULT_TYPES[r.prepCategory] || []).filter(function (x) { return x !== 'ITEM_NO_PREP'; });
+  return t.map(function (x) { return PREP_TYPE_TEXT[x] || x.replace(/^ITEM_/, '').toLowerCase(); }).join(', ');
+}
+var PREP_DEFAULT_TYPES = { NONE: ['ITEM_NO_PREP'], SMALL: ['ITEM_POLYBAGGING'], ADULT: ['ITEM_BLACK_SHRINKWRAP'], BABY: ['ITEM_POLYBAGGING'], FRAGILE: ['ITEM_BUBBLEWRAP'],
+  LIQUID: ['ITEM_POLYBAGGING'], GRANULAR: ['ITEM_POLYBAGGING'], PERFORATED: ['ITEM_POLYBAGGING'], SHARP: ['ITEM_NO_PREP'], TEXTILE: ['ITEM_POLYBAGGING'],
+  HANGER: ['ITEM_POLYBAGGING'], SET: ['ITEM_SETCREAT'] };
+function prepAmazonText(r) {
+  if (!r.amzPrep) return 'Amazon\'s answer: not checked yet (the app checks every 15 minutes).';
+  if (r.amzPrep === 'UNKNOWN') return 'Amazon has <b>no prep category</b> for this product yet. The one chosen above is sent with the next shipment.';
+  var t = String(r.amzPrepTypes || '').split(',').filter(function (x) { return x && x !== 'ITEM_LABELING'; })
+    .map(function (x) { return x === 'ITEM_NO_PREP' ? 'no prep' : (PREP_TYPE_TEXT[x] || x); });
+  return 'Amazon has it as: <b>' + esc(prepLabel(r.amzPrep)) + '</b>' + (t.length ? ' (' + esc(t.join(', ')) + ')' : '') + '.';
 }
 function shipText(kind, withHdr, sep) {
   var d = S.ship || shipmentData(), hdr = kind === 'sku' ? d.skuHdr : d.boxHdr, rows = kind === 'sku' ? d.skuRows : d.boxRows;
