@@ -211,7 +211,7 @@ function handleFail(msg) {
   return new Error(msg);
 }
 var WRITE_METHODS = ['addManual', 'removeManual', 'receive', 'correctReceived', 'closeDelivery', 'reopenDelivery', 'setLabelled', 'saveProduct', 'setEan', 'addIssue', 'updateIssue',
-  'newBox', 'updateBox', 'deleteBox', 'addBoxLine', 'deleteBoxLine', 'setBoxShipped', 'hideRow', 'unhideRow'];
+  'newBox', 'updateBox', 'deleteBox', 'addBoxLine', 'deleteBoxLine', 'setBoxShipped', 'hideRow', 'unhideRow', 'amzPull', 'writeOff'];
 // These are shown on screen straight away (see save() below), so the server doesn't need
 // to send the whole board back - that was the slow part.
 var QUICK_METHODS = ['newBox', 'updateBox', 'deleteBox', 'addBoxLine', 'deleteBoxLine', 'setBoxShipped', 'setLabelled'];
@@ -466,7 +466,7 @@ function render() {
   if (S.mustChange) { app.innerHTML = firstPasswordHtml(); bindFirstPassword(); renderNav(true); return; }
   if (!S.board) { app.innerHTML = '<div class="empty">Loading the SAS sheet…</div>'; renderNav(); return; }
   var html = '<header><div class="title">Labelling Manager</div><span class="who">' + esc(S.who) + '</span>' +
-    '<button class="btn small" onclick="loadBoard(false, true)">↻ Refresh</button><button class="btn small" title="Passwords and log out" onclick="openAccount()">🔒</button></header>' +
+    '<button class="btn small" onclick="loadBoard(false, true)">↻ Refresh</button><button class="btn small" title="Ask Amazon now for missing FNSKUs, SKUs, photos and listing status" onclick="amzPullAll()">⤓ Pull from Amazon</button><button class="btn small" title="Passwords and log out" onclick="openAccount()">🔒</button></header>' +
     '<div class="search"><input id="q" placeholder="Search name, ASIN, EAN, supplier…" value="' + esc(S.q) + '">' +
     '<button class="btn scan" onclick="openScanner()">▥ Scan</button></div>';
   html += dashHtml();
@@ -658,7 +658,34 @@ function houseHtml() {
 }
 
 /* ================================================================ product sheet */
-function openRow(n) { S.openRow = n; S.openBox = null; showSheet(productHtml(rowBy(n))); bindProduct(rowBy(n)); }
+function openRow(n) {
+  S.openRow = n; S.openBox = null; S.flow = null;
+  var r = rowBy(n); showSheet(productHtml(r)); bindProduct(r);
+  // Quick receive: the cursor starts in "Good units received now".
+  var g = $('#rcvGood'); if (g) setTimeout(function () { g.focus(); }, 60);
+  // New product with no FNSKU yet, or marked not on Amazon: ask Amazon about it now (no waiting for the daily pull).
+  if (r && (!r.fnsku || !onAmazon(r))) amzPullOne(r, true);
+}
+var AMZ_ASKED = {};
+function amzPullOne(r, auto) {
+  if (auto && AMZ_ASKED[r.asin] && Date.now() - AMZ_ASKED[r.asin] < 120000) return;
+  AMZ_ASKED[r.asin] = Date.now();
+  var out = $('#amzOneOut'); if (out) out.textContent = 'Asking Amazon…';
+  (auto ? call : run)('amzPull', { asin: r.asin }).then(function (res) {
+    var f = res && res.found && res.found[r.asin];
+    var msg = f && f.fnsku ? 'Amazon: FNSKU ' + f.fnsku + (f.listing === 'active' ? ', listing active ✓' : '') : 'Amazon has no FBA listing with an FNSKU for ' + r.asin + ' yet. A brand-new listing can take a little while to show; try again in a few minutes.';
+    if (res && res.errors && res.errors.length) msg = 'Amazon problem: ' + res.errors[0];
+    var o = $('#amzOneOut'); if (o) o.textContent = msg;
+    if (!auto || (f && f.fnsku)) toast(msg, !(f && f.fnsku));
+  }).catch(function (e) { var o = $('#amzOneOut'); if (o) o.textContent = e.message; });
+}
+function amzPullAll() {
+  toast('Asking Amazon… this can take up to a minute');
+  run('amzPull', {}).then(function (res) {
+    var f = (res && res.filled) || {};
+    toast('Amazon checked ' + (res.asked || 0) + ' products: ' + (f.FNSKU || 0) + ' FNSKUs, ' + (f.relisted || 0) + ' relisted, ' + (f.ImageUrl || 0) + ' photos added' + (res.errors && res.errors.length ? '. Problem: ' + res.errors[0] : ''));
+  }).catch(function () {});
+}
 function refreshOpenSheet() {
   if (S.openRow && $('.sheet')) { var r = rowBy(S.openRow); if (r) { var sc = $('.sheet .panel').scrollTop; showSheet(productHtml(r)); bindProduct(r); if ($('.sheet .panel')) $('.sheet .panel').scrollTop = sc; } }
   if (S.openBox && $('.sheet')) { var sc2 = $('.sheet .panel').scrollTop; openBox(S.openBox); if ($('.sheet .panel')) $('.sheet .panel').scrollTop = sc2; }
@@ -704,11 +731,13 @@ function productHtml(r) {
   } else if (!r.closed) {
     var unitWord = r.packSize > 1 ? 'units (packs of ' + r.packSize + ')' : 'units';
     h += '<div class="box"><h3>Receive</h3>' +
-      '<div class="row"><div class="field"><label>Good ' + unitWord + ' received now</label><input class="big" id="rcvGood" type="number" inputmode="numeric" min="0" placeholder="0"></div>' +
+      '<div class="row"><div class="field"><label>Good ' + unitWord + ' received now <span class="meta">(not the damaged ones)</span></label><input class="big" id="rcvGood" type="number" inputmode="numeric" min="0" placeholder="0"></div>' +
       '<div class="field"><label>Damaged ' + unitWord + '</label><input class="big" id="rcvDmg" type="number" inputmode="numeric" min="0" placeholder="0"></div></div>' +
       (r.packSize > 1 ? '<div class="meta" id="packCalc" style="margin:-4px 0 8px"></div>' : '') +
       '<div id="dmgPhotos" style="display:none" class="field"><label>Photos of the damage (for the refund claim)</label><div class="row"><button class="btn small" id="dmgPhotoBtn">📷 Add photos</button></div><div class="photos" id="dmgPhotoList"></div></div>' +
-      '<div class="field"><label>Use-by / expiry date' + (r.expiryRequired ? ' <b style="color:var(--bad)">– Amazon needs this</b>' : ' (if it has one)') + '</label><input id="rcvExp" type="date" value="' + isoDay(r.expiry) + '">' + rndTick('rcvExp') + '</div>' +
+      (r.expiryRequired
+        ? '<div class="field"><label>Use-by / expiry date <b style="color:var(--bad)">– Amazon needs this</b></label><input id="rcvExp" type="date" value="' + isoDay(r.expiry) + '">' + rndTick('rcvExp') + '</div>'
+        : '<div class="field" style="opacity:.45"><label>Use-by / expiry date – not needed for this product <a href="#" id="rcvExpOn" style="opacity:1">add one anyway</a></label><input id="rcvExp" type="date" disabled value="' + isoDay(r.expiry) + '"></div>') +
       '<div class="field"><label>Note (optional)</label><input id="rcvNote" placeholder="e.g. box crushed, 2 tins dented"></div>' +
       '<label style="display:flex;gap:10px;align-items:flex-start;margin-bottom:12px;font-size:14px"><input type="checkbox" id="rcvClose" style="width:20px;height:20px;flex:none;margin-top:1px"> <span>Nothing else is coming for this order line (flag any shortfall)</span></label>' +
       '<button class="btn ok" style="width:100%" id="rcvSave">Save received</button></div>';
@@ -735,7 +764,9 @@ function productHtml(r) {
     (r.needLabels ? '<div class="short" style="margin-top:8px">🏷 ' + r.needLabels + ' unit' + (r.needLabels === 1 ? '' : 's') + ' still need labels' + (r.labelledUnits ? ' (' + r.labelledUnits + ' already labelled)' : '') + '</div>' : '') +
     '<div class="row" style="margin-top:10px"><button class="btn primary" id="lblPrint"' + (r.fnsku && !onAmazon(r) ? ' disabled title="Not on Seller Central"' : '') + '>🖨 Print labels</button>' +
     '<button class="btn ' + (r.labelled ? 'lblyes' : 'lblno') + '" id="lblDone">' + (r.labelled ? '✓ Labelled' : '🏷 Add labels' + (r.needLabels ? ' (' + r.needLabels + ')' : '')) + '</button>' +
-    '<a class="btn small" target="_blank" href="https://sellercentral.amazon.co.uk/myinventory/inventory?fulfilledBy=all&page=1&pageSize=25&searchField=all&searchTerm=' + esc(r.asin) + '">Seller Central ↗</a></div>' +
+    '<a class="btn small" target="_blank" href="https://sellercentral.amazon.co.uk/myinventory/inventory?fulfilledBy=all&page=1&pageSize=25&searchField=all&searchTerm=' + esc(r.asin) + '">Seller Central ↗</a>' +
+    '<button class="btn small" id="amzPullOne" title="Ask Amazon now for this product\'s FNSKU, SKU and listing status">⤓ Pull from Amazon</button></div>' +
+    '<div class="meta" id="amzOneOut" style="margin-top:6px"></div>' +
     '<div class="meta" style="margin-top:6px">Printer: Munbyn, paper size 51 × 25 mm, scale 100% (“Actual size”), margins none.</div></div>';
 
   // Add to a box straight from here
@@ -787,8 +818,11 @@ function bindProduct(r) {
   addPhoto.onclick = function () { pickPhotos(false).then(function (f) { if (!f.length) return; uploadFiles(f, 'product', r.asin).then(function () { toast('Photo saved'); loadBoard(true); }); }); };
   var good = $('#rcvGood'), dmg = $('#rcvDmg');
   if (good) {
-    good.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); var x = $('#rcvExp'); if (x) { x.focus(); } else $('#rcvSave').click(); } });
+    // Keyboard flow: Enter in the units box -> expiry date (only if needed) -> Enter saves.
+    var nextFromUnits = function (e) { if (e.key === 'Enter') { e.preventDefault(); var x = $('#rcvExp'); if (x && !x.disabled) { x.focus(); } else $('#rcvSave').click(); } };
+    good.addEventListener('keydown', nextFromUnits); dmg.addEventListener('keydown', nextFromUnits);
     if ($('#rcvExp')) $('#rcvExp').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); $('#rcvSave').click(); } });
+    if ($('#rcvExpOn')) $('#rcvExpOn').onclick = function (e) { e.preventDefault(); var x = $('#rcvExp'); x.disabled = false; x.parentNode.style.opacity = 1; x.focus(); };
     var upd = function () {
       $('#dmgPhotos').style.display = Number(dmg.value) > 0 ? 'block' : 'none';
       if (r.packSize > 1) {
@@ -807,11 +841,21 @@ function bindProduct(r) {
       if (!g && !d && !$('#rcvClose').checked) return toast('Enter how many arrived', true);
       if (d && !dmgPhotos.length && !confirm('No photo of the damage. Save anyway?')) return;
       var after = r.received + g + r.damaged + d;
-      if (after > r.qty && !confirm('That makes ' + after + ' units but only ' + r.qty + ' were ordered. Save anyway?')) return;
+      var extra = after - r.qty;
+      // e.g. 20 ordered, typed 20 good + 1 damaged: the damaged one was counted in the good number too.
+      if (extra > 0 && d > 0 && extra <= d && g - extra >= 0 && confirm('Only ' + r.qty + ' were ordered. Did the ' + g + ' include the damaged one' + (d === 1 ? '' : 's') + '?\n\nOK = save ' + (g - extra) + ' good + ' + d + ' damaged (' + (g - extra) + ' labels).\nCancel = keep ' + g + ' good.')) { g -= extra; after = r.qty; }
+      else if (after > r.qty && !confirm('That makes ' + after + ' units but only ' + r.qty + ' were ordered. Save anyway?')) return;
       this.disabled = true;
+      try { document.activeElement.blur(); } catch (x) {}
+      // After saving: Enter = print labels for the good units (damaged ones get no label).
+      S.flow = g > 0 ? { row: r.row, step: 'print', at: Date.now() } : null;
       var p = (g || d) ? run('receive', { row: r.row, asin: r.asin, good: g, damaged: d, items: items, note: $('#rcvNote').value, closeDelivery: $('#rcvClose').checked, photoIds: dmgPhotos, expiry: rexp, by: S.who }, 'Saved. SAS sheet updated.')
         : run('closeDelivery', { row: r.row, asin: r.asin, by: S.who }, 'Line closed');
-      p.then(function () { loadBoard(true); }).catch(function () { $('#rcvSave').disabled = false; });
+      p.then(function () {
+        if (!g) { closeSheet(); S.tab = 'inbound'; render(); return; }
+        if (S.openRow === r.row) refreshOpenSheet();
+        loadBoard(true);
+      }).catch(function () { S.flow = null; if ($('#rcvSave')) $('#rcvSave').disabled = false; });
     };
   }
   bindQuickBox(r);
@@ -832,6 +876,7 @@ function bindProduct(r) {
     if (n > 300 && !confirm('Print ' + n + ' labels?')) return;
     var save = code !== r.fnsku ? run('saveProduct', { asin: r.asin, fnsku: code, packSize: r.packSize, packNote: r.packNote, by: S.who }) : Promise.resolve();
     save.then(function () {
+      S.flow = { row: r.row, step: 'box', at: Date.now() };
       printLabels(code, r.title, n);
       // Printing labels counts as labelled, so the product moves to Waiting to box.
       if (!r.labelled) return labelled(r, true, 'Labels printed – moved to Waiting to box');
@@ -861,6 +906,21 @@ function bindProduct(r) {
   $('#issSave').onclick = function () {
     run('addIssue', { row: r.row, asin: r.asin, type: $('#issType').value, units: $('#issUnits').value, notes: $('#issNotes').value, photoIds: issPhotos, by: S.who }, 'Sent to the Issues list').then(function () { loadBoard(true); });
   };
+  if ($('#amzPullOne')) $('#amzPullOne').onclick = function () { amzPullOne(r, false); };
+  flowFocus(r);
+}
+/** Keyboard flow after receiving: the cursor jumps to Print labels, then to Add (to box). */
+function flowFocus(r) {
+  var f = S.flow; if (!f || f.row !== r.row || Date.now() - f.at > 10 * 60000) return;
+  var go = function (el) { if (!el) return; setTimeout(function () { el.focus(); try { el.scrollIntoView({ block: 'center' }); } catch (e) {} }, 60); };
+  if (f.step === 'print') {
+    if (!r.needLabels) return;
+    var q = $('#lblQty'); if (q) q.value = r.needLabels;              // good units only: damaged ones are not labelled
+    var b = $('#lblPrint');
+    if (b && !b.disabled && r.fnsku) go(b); else go($('#lblFnsku'));
+  } else if (f.step === 'box') {
+    go($('#qbAdd') || $('.sheet .box button[onclick*="newBox"]'));
+  }
 }
 
 /* ================================================================ labels */
@@ -1794,6 +1854,9 @@ function bindQuickBox(r) {
       b.lines.push({ id: lid, row: r.row, asin: r.asin, fnsku: r.fnsku, title: r.title, units: n, expiry: exp, dg: !!r.dg });
       rowUnits(r.row, n);
     }, 'Added ' + n + ' to ' + boxName(b)).then(function (res) { if (res && res.id) idMap[lid] = res.id; });
+    // Done with this product: back to Inbound, ready for the next one.
+    S.flow = null; closeSheet(); S.tab = 'inbound'; render(); window.scrollTo(0, 0);
+    var q = $('#q'); if (q && !('ontouchstart' in window)) q.focus();
   };
 }
 function labelled(r, on, msg) {
@@ -1873,10 +1936,10 @@ function issueBox(i) {
     (i.notes ? '<div style="margin-top:6px">' + esc(i.notes) + '</div>' : '') +
     (i.photos.length ? '<div class="photos">' + i.photos.map(function (p) { return '<img data-photo="' + esc(p) + '" onclick="viewPhoto(\'' + esc(p) + '\')">'; }).join('') + '</div>' : '') +
     (i.orderInfo ? '<details style="margin-top:6px"><summary>Order details</summary><div class="pre">' + esc(i.orderInfo) + '</div></details>' : '') +
-    (i.status !== 'Resolved' ? '<div class="row" style="margin-top:10px">' +
-      (i.status === 'Open' ? '<button class="btn small" onclick="issueSet(\'' + i.id + '\',\'Chasing\')">I\'m chasing it</button>' : '') +
-      '<button class="btn small ok" onclick="issueResolve(\'' + i.id + '\',\'refund\')">Refund received</button>' +
-      '<button class="btn small" onclick="issueResolve(\'' + i.id + '\',\'none\')">Sorted, no refund</button>' +
+    (i.status !== 'Resolved' ? '<div class="row" style="margin-top:10px;align-items:center">' +
+      '<select onchange="issueAction(\'' + i.id + '\',this)" style="max-width:260px"><option value="">What happened? Choose…</option>' +
+      (i.status === 'Open' ? '<option value="chasing">I\'m chasing it</option>' : '') +
+      '<option value="refund">Refund received</option><option value="none">Sorted, no refund</option><option value="writeoff">Written off</option></select>' +
       '<button class="btn small" onclick="issueNote(\'' + i.id + '\')">Add note</button></div>' : '<div class="meta" style="margin-top:6px">Resolved ' + esc(i.resolvedAt) + '</div>') + '</div>';
 }
 function loadIssuePhotos() {
@@ -1890,6 +1953,22 @@ function viewPhoto(id) { if (!S.photoCache[id]) return; showSheet('<div class="t
 function unhideRow(row) { run('unhideRow', { row: row }, 'Back in the app').then(function () { loadBoard(true); }); }
 function issueSet(id, status) { run('updateIssue', { id: id, status: status }, 'Updated').then(function () { loadBoard(true); }); }
 function issueResolve(id, outcome) { run('updateIssue', { id: id, status: 'Resolved', outcome: outcome }, 'Resolved').then(function () { loadBoard(true); }); }
+function issueAction(id, sel) {
+  var v = sel.value; sel.value = ''; if (!v) return;
+  if (v === 'chasing') return issueSet(id, 'Chasing');
+  if (v === 'refund' || v === 'none') return issueResolve(id, v);
+  var i = S.board.issues.filter(function (x) { return x.id === id; })[0]; if (!i) return;
+  var r = rowBy(i.row);
+  var n = prompt('How many units are written off? (' + i.title.slice(0, 50) + ')', i.units || 1);
+  if (n === null) return;
+  n = Math.floor(Number(n) || 0); if (n < 1) return toast('Enter how many units', true);
+  var qty = r ? r.qty : 0;
+  var what = i.row >= 100000 ? 'This was added by hand, so nothing changes on the SAS sheet.'
+    : (qty && n < qty ? 'On the SAS sheet, row ' + i.row + ' goes from ' + qty + ' to ' + (qty - n) + ' units, and a new row for the ' + n + ' written-off unit' + (n === 1 ? '' : 's') + ' is added at the bottom, marked Written off.'
+      : 'On the SAS sheet, row ' + i.row + ' is marked Written off.');
+  if (!confirm('Write off ' + n + ' unit' + (n === 1 ? '' : 's') + '?\n\n' + what)) return;
+  run('writeOff', { id: id, units: n }).then(function (res) { toast('Written off. ' + ((res && res.message) || '')); }).catch(function () {});
+}
 function issueNote(id) {
   var i = S.board.issues.filter(function (x) { return x.id === id; })[0];
   var n = prompt('Note (e.g. emailed supplier 12/12, case number)', i.notes || '');
