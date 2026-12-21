@@ -1261,12 +1261,12 @@ function shipmentPanel(open) {
 }
 function csvCell(v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
 function shipmentData() {
-  var sb = shipmentBoxes(), warn = [], items = {}, order = [];
+  var sb = shipmentBoxes(), warn = [], note = [], items = {}, order = [];
   sb.forEach(function (b, bi) {
     if (!b.lines.length) warn.push(boxName(b) + ' is empty.');
     if (bi === 0 && sb.some(boxDg) && !sb.every(function (x) { return !x.lines.length || boxDg(x); }))
       warn.push('This shipment mixes DG boxes with normal boxes. DG must be a separate shipment on paid shipping. Remove one kind first.');
-    if (bi === 0 && sb.length && sb.every(boxDg)) warn.push('DG shipment: use paid shipping (not the Amazon partnered carrier).');
+    if (bi === 0 && sb.length && sb.every(boxDg)) note.push('DG shipment: Amazon may send it to a different warehouse. Choose the carrier in Send to Amazon as usual.');
     if (!b.weight) warn.push(boxName(b) + ' has no weight.');
     if (!(b.l && b.w && b.h)) warn.push(boxName(b) + ' has no size.');
     if (Number(b.weight) > 23) warn.push(boxName(b) + ' weighs over 23 kg (Amazon UK limit).');
@@ -1297,7 +1297,7 @@ function shipmentData() {
   boxRows.push(['Box length (cm)'].concat(sb.map(function (b) { return b.l || ''; })));
   boxRows.push(['Box width (cm)'].concat(sb.map(function (b) { return b.w || ''; })));
   boxRows.push(['Box height (cm)'].concat(sb.map(function (b) { return b.h || ''; })));
-  return { boxes: sb, items: order.map(function (k) { return items[k]; }), warn: warn,
+  return { boxes: sb, items: order.map(function (k) { return items[k]; }), warn: warn, note: note,
     skuHdr: ['Merchant SKU', 'Quantity', 'Prep owner', 'Labeling owner', 'Expiration date (DD/MM/YYYY)'], skuRows: skuRows, boxHdr: boxHdr, boxRows: boxRows };
 }
 function tableHtml(hdr, rows) {
@@ -1310,6 +1310,7 @@ function buildShipment() {
   S.ship = d; S.openBox = null; S.openRow = null;
   var h = '<div class="top"><div class="h">📦 Build shipment – ' + d.boxes.length + ' box' + (d.boxes.length === 1 ? '' : 'es') + '</div><button class="btn small" onclick="closeSheet()">✕</button></div>';
   if (d.warn.length) h += '<div class="box" style="border:2px solid var(--bad)"><h3 style="color:var(--bad)">⚠ Fix before uploading</h3><ul style="margin:0;padding-left:18px">' + d.warn.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ul></div>';
+  if (d.note.length) h += '<div class="notice warn">' + d.note.map(esc).join('<br>') + '</div>';
   if (S.who === 'Billy') {
     var sentTo = d.boxes.filter(function (b) { return b.amazonPlan; });
     h += '<div class="box" style="border:2px solid #6d28d9"><h3>🚀 Send everything to Amazon</h3>' +
