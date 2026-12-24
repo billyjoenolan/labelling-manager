@@ -324,9 +324,9 @@ function outSaved(o, r) {
   if (o.method === 'newBox' && r.no) {
     var was = S.board && boxBy(o.args.id), old = was && boxName(was);
     if (was && was.no === o.args.no && r.no !== o.args.no) {   // the other device made a box at the same moment
-      eachBoard(function (b) { b.boxes.forEach(function (x) { if (x.id === o.args.id) { x.no = r.no; if (o.args.dg) x.note = 'DG' + r.no; } }); });
+      eachBoard(function (b) { b.boxes.forEach(function (x) { if (x.id === o.args.id) { x.no = r.no; if (o.args.dg) x.note = x.note.replace(/^DG\d+/, 'DG' + r.no); } }); });
       render(); if (!S.dirty) refreshOpenSheet();
-      alert('That box is ' + boxName(boxBy(o.args.id)) + ', not ' + old + ', because another box was made at the same time. Please change the number written on it.');
+      alert('That box is number ' + r.no + ', not ' + o.args.no + ', because another box was made at the same time. Please change the number written on it.');
     }
   }
   if (o.method === 'writeOff' && r.message) toast('Written off. ' + r.message);
@@ -449,7 +449,7 @@ var LOCAL = {
   writeOff: function (a) { LOCAL.updateIssue({ id: a.id, status: 'Resolved' }); },
   newBox: function (a) {
     if (boxBy(a.id)) return;
-    S.board.boxes.push({ id: a.id, no: a.no, created: nowUk(), weight: '', l: '', w: '', h: '', status: 'Packing', shippedAt: '', note: a.dg ? 'DG' + a.no : '', inShipment: false, lines: [] });
+    S.board.boxes.push({ id: a.id, no: a.no, created: nowUk(), weight: '', l: '', w: '', h: '', status: 'Packing', shippedAt: '', note: a.dg ? 'DG' + a.no + (a.note ? ' ' + a.note : '') : a.note || '', inShipment: false, lines: [] });
   },
   updateBox: function (a) {
     var b = boxBy(a.id); if (!b) return;
@@ -1203,7 +1203,7 @@ function flowFocus(r) {
   } else if (f.step === 'printed') {
     go($('#prYes'));
   } else if (f.step === 'box') {
-    go($('#qbAdd') || $('.sheet .box button[onclick*="newBox"]'));
+    go($('#qbAdd') || $('#nbGo'));
   }
 }
 
@@ -1951,18 +1951,44 @@ function shipAllInShipment() {
   toast('Shipment marked shipped');
 }
 /** DG boxes are named DG1, DG2… and count on their own. */
-function dgNo(b) { var m = String((b && b.note) || '').trim().match(/^DG ?(\d+)$/i); return m ? Number(m[1]) : 0; }
+function dgNo(b) { var m = String((b && b.note) || '').trim().match(/^DG ?(\d+)\b/i); return m ? Number(m[1]) : 0; }
 function boxTag(b) { var t = dgNo(b) ? 'DG' + dgNo(b) : String(b.no); return t.length > 3 ? '<span style="font-size:' + (t.length > 5 ? 14 : 19) + 'px">' + t + '</span>' : t; }
+function openBoxNo(b, dg) { var d = dgNo(b); return b.status === 'Shipped' || !!d !== !!dg ? 0 : d || b.no; }
+function nextBoxNo(dg) { return S.board.boxes.reduce(function (m, b) { var n = openBoxNo(b, dg); return n > 999 ? m : Math.max(m, n); }, 0) + 1; }   // same rule as the server
 function makeBox(dg) {
-  var open = S.board.boxes.filter(function (b) { return b.status !== 'Shipped'; });
-  var no = open.reduce(function (m, b) { var d = dgNo(b), n = d || b.no; return !!d !== !!dg || n > 999 ? m : Math.max(m, n); }, 0) + 1;   // same rule as the server
-  var id = newId('B');
+  var no = nextBoxNo(dg), id = newId('B');
   save('newBox', { id: id, no: no, dg: !!dg }, (dg ? 'DG box ' : 'Box ') + no + ' created – write ' + (dg ? 'DG' : '') + no + ' on the box');
   return id;
 }
 function newBox(dg) { openBox(makeBox(dg)); }
-/** From a product page: make the box and stay on the product, ready to press Add. */
-function newBoxHere(row, dg) { S.flow = { row: row, step: 'box', at: Date.now() }; makeBox(dg); }
+/** Product page: make a box with just a name and number, and stay on the product. Weight, size etc. stay on the Boxes tab. */
+function newBoxForm(r, open) {
+  var no = nextBoxNo(r.dg), pre = r.dg ? 'DG' : 'Box ';
+  return '<button class="btn small" id="nbOpen" style="margin-top:10px' + (open ? ';display:none' : '') + '">+ New ' + (r.dg ? 'DG ' : '') + 'box</button>' +
+    '<div class="row" id="nbForm" style="align-items:flex-end;margin-top:10px' + (open ? '' : ';display:none') + '">' +
+    '<div class="field" style="flex:2;min-width:140px"><label>New box name (optional)</label><input id="nbName" maxlength="40" placeholder="' + pre + no + '"></div>' +
+    '<div class="field" style="max-width:110px"><label>Box number</label><input id="nbNo" type="number" inputmode="numeric" min="1" max="999" value="' + no + '"></div>' +
+    '<button class="btn primary" id="nbGo" style="margin-bottom:10px">Create box</button></div>';
+}
+function bindNewBox(r) {
+  var go = $('#nbGo'), name = $('#nbName'), no = $('#nbNo'); if (!go) return;
+  $('#nbOpen').onclick = function () { this.style.display = 'none'; $('#nbForm').style.display = ''; S.dirty = true; name.focus(); };
+  name.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); no.focus(); no.select(); } };
+  no.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); go.click(); } };
+  no.oninput = function () { name.placeholder = (r.dg ? 'DG' : 'Box ') + (no.value || ''); };
+  go.onclick = function () {
+    var n = Number(no.value), nm = name.value.trim(), dg = !!r.dg;
+    if (dg) nm = nm.replace(/^DG ?\d*\s*/i, '');
+    else if (/^DG ?\d/i.test(nm)) return toast('Names starting with DG are kept for dangerous goods boxes', true);
+    if (!(n >= 1 && n <= 999 && n === Math.floor(n))) return toast('The box number must be from 1 to 999', true);
+    if (S.board.boxes.some(function (b) { return openBoxNo(b, dg) === n; })) return toast((dg ? 'DG box ' : 'Box ') + n + ' is already open. Use another number.', true);
+    var u = $('#qbUnits'), x = $('#qbExp'), units = u && u.value, exp = x && x.value, id = newId('B');
+    S.qbPick = id;
+    if (isReadyToPack(rowBy(r.row) || r)) S.flow = { row: r.row, step: 'box', at: Date.now() };
+    save('newBox', { id: id, no: n, dg: dg, note: nm }, (dg ? 'DG' + n + (nm ? ' ' + nm : '') : nm || 'Box ' + n) + ' created – write ' + (dg ? 'DG' : '') + n + ' on the box');
+    if (u && $('#qbUnits')) { $('#qbUnits').value = units; $('#qbExp').value = exp; S.dirty = true; }   // keep what was typed
+  };
+}
 function boxBy(id) { var rid = realId(id); return S.board.boxes.filter(function (b) { return b.id === id || b.id === rid; })[0]; }
 function openBox(id) {
   S.openBox = id; S.openRow = null;
@@ -2121,18 +2147,19 @@ function compatBoxes(r) {
     .sort(function (a, b) { return a.no - b.no; });
 }
 function quickBoxHtml(r) {
-  if (!isReadyToPack(r)) return '';
-  var bs = compatBoxes(r);
+  if (!onAmazon(r) || !(r.loose > 0)) return '';
+  var bs = compatBoxes(r), ready = isReadyToPack(r);
   var h = '<div class="box"><h3>📦 Add to a box</h3>';
-  if (!bs.length) return h + '<div class="meta">No open ' + (r.dg ? 'DG ' : '') + 'boxes yet. <button class="btn small" onclick="newBoxHere(' + r.row + ',' + !!r.dg + ')">+ New ' + (r.dg ? 'DG ' : '') + 'box</button></div></div>';
+  if (!ready || !bs.length) return h + '<div class="meta" style="margin-bottom:8px">' + (ready ? 'No open ' + (r.dg ? 'DG ' : '') + 'boxes yet. Make one here:' : 'Print the labels first, then this product can go in a box.') + '</div>' + newBoxForm(r, ready) + '</div>';
   return h + '<div class="row" style="align-items:flex-end">' +
-    '<div class="field" style="flex:2;min-width:140px"><label>Box</label><select id="qbBox">' + bs.map(function (b) { return '<option value="' + b.id + '">' + esc(boxName(b)) + (boxDg(b) ? ' (DG)' : '') + ' – ' + b.lines.reduce(function (t, l) { return t + l.units; }, 0) + ' units</option>'; }).join('') + '</select></div>' +
+    '<div class="field" style="flex:2;min-width:140px"><label>Box</label><select id="qbBox">' + bs.map(function (b) { return '<option value="' + b.id + '"' + (b.id === S.qbPick ? ' selected' : '') + '>' + esc(boxName(b)) + (b.note && !dgNo(b) && String(b.note).indexOf(b.no) < 0 ? ' (no. ' + b.no + ')' : '') + (boxDg(b) ? ' (DG)' : '') + ' – ' + b.lines.reduce(function (t, l) { return t + l.units; }, 0) + ' units</option>'; }).join('') + '</select></div>' +
     '<div class="field" style="max-width:90px"><label>Units</label><input id="qbUnits" type="number" inputmode="numeric" min="1" value="' + r.readyLoose + '"></div>' +
     '<div class="field" style="flex:1;min-width:140px"><label>Use-by' + (r.expiryRequired ? ' <b style="color:var(--bad)">*</b>' : '') + '</label><input id="qbExp" type="date" value="' + isoDay(r.expiry) + '">' + rndTick('qbExp') + '</div>' +
     '<button class="btn ok" id="qbAdd" style="margin-bottom:10px">Add</button></div>' +
-    '<div class="meta">' + r.readyLoose + ' labelled unit' + (r.readyLoose === 1 ? '' : 's') + ' ready. Use-by must leave at least ' + (r.minShelfDays || 90) + ' days.</div></div>';
+    '<div class="meta">' + r.readyLoose + ' labelled unit' + (r.readyLoose === 1 ? '' : 's') + ' ready. Use-by must leave at least ' + (r.minShelfDays || 90) + ' days.</div>' + newBoxForm(r, false) + '</div>';
 }
 function bindQuickBox(r) {
+  bindNewBox(r);
   var bt = $('#qbAdd'); if (!bt) return;
   bt.onclick = function () {
     r = rowBy(r.row) || r;
