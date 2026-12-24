@@ -136,7 +136,7 @@
   table.sum { width:100%; border-collapse:collapse; font-size:13.5px; }
   table.sum th, table.sum td { text-align:left; padding:8px 6px; border-bottom:1px solid #e5e9f0; vertical-align:top; }
   table.sum th { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
-  .toast { position:fixed; left:50%; transform:translateX(-50%); bottom:96px; background:#0f172a; color:#fff; padding:11px 18px; border-radius:12px; z-index:50; max-width:90vw; font-size:14px; font-weight:600; box-shadow:0 6px 20px rgba(0,0,0,.25); }
+  .toast { position:fixed; left:50%; transform:translateX(-50%); bottom:96px; background:#0f172a; color:#fff; padding:11px 18px; border-radius:12px; z-index:62; max-width:90vw; font-size:14px; font-weight:600; box-shadow:0 6px 20px rgba(0,0,0,.25); }
   .toast.err { background:var(--bad); }
   .spinner { position:fixed; top:calc(14px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%); z-index:60; font-size:12px; background:#fbbf24; color:#0f172a; font-weight:700; padding:4px 12px; border-radius:999px; }
   /* login */
@@ -161,7 +161,7 @@
   @media print {
     @page { size:51mm 25mm; margin:0; }
     html,body { background:#fff; margin:0; padding:0; }
-    #app, nav, .sheet, .toast, .spinner, header, .search, #saveDot { display:none !important; }
+    #app, nav, .sheet, .toast, .spinner, header, .search, #saveDot, #saveBar { display:none !important; }
     #printArea { display:block; }
   }
   .label { width:51mm; height:25mm; padding:1.2mm 2mm 0.8mm; overflow:hidden; page-break-after:always; break-after:page; display:flex; flex-direction:column; align-items:center; font-family:Arial,Helvetica,sans-serif; color:#000; background:#fff; }
@@ -174,11 +174,13 @@
   .packbig { margin:0 12px 10px; padding:14px 16px; border-radius:14px; background:#7c2d12; color:#fff; text-align:center; }
   .packbig .pb1 { font-size:30px; font-weight:800; line-height:1.1; }
   .packbig .pb2 { font-size:18px; margin-top:4px; }
-  #saveDot { position:fixed; top:10px; right:10px; z-index:60; padding:6px 12px; border-radius:20px; font-size:13px; font-weight:700; box-shadow:0 4px 14px rgba(0,0,0,.15); transition:opacity .3s; }
+  #saveDot { position:fixed; left:10px; bottom:calc(76px + env(safe-area-inset-bottom)); z-index:60; pointer-events:none; padding:6px 12px; border-radius:20px; font-size:13px; font-weight:700; box-shadow:0 4px 14px rgba(0,0,0,.15); transition:opacity .3s; }
   #saveDot.saving { background:#fef3c7; color:#92400e; }
   #saveDot.saved { background:#dcfce7; color:#166534; }
   #saveDot.error { background:#fee2e2; color:#991b1b; }
   #saveDot.gone { opacity:0; pointer-events:none; }
+  #saveBar { position:fixed; left:8px; right:8px; bottom:calc(116px + env(safe-area-inset-bottom)); z-index:55; max-width:720px; margin:0 auto; max-height:42vh; overflow:auto; background:#fff; border:2px solid var(--bad); border-radius:14px; padding:10px 14px; box-shadow:0 8px 30px rgba(15,23,42,.35); font-size:14px; }
+  #saveBar .sb + .sb { border-top:1px solid var(--line); margin-top:10px; padding-top:10px; }
   .preview .label { border:1px dashed #98a2b3; }
 </style>
 </head>
@@ -210,66 +212,300 @@ function handleFail(msg) {
   else if (msg.indexOf('MUST_CHANGE') >= 0) { S.mustChange = true; render(); msg = 'Choose your own password first'; }
   return new Error(msg);
 }
-var WRITE_METHODS = ['addManual', 'removeManual', 'receive', 'correctReceived', 'closeDelivery', 'reopenDelivery', 'setLabelled', 'saveProduct', 'setEan', 'addIssue', 'updateIssue',
-  'newBox', 'updateBox', 'deleteBox', 'addBoxLine', 'deleteBoxLine', 'setBoxShipped', 'hideRow', 'unhideRow', 'amzPull', 'writeOff'];
-// These are shown on screen straight away (see save() below), so the server doesn't need
-// to send the whole board back - that was the slow part.
-var QUICK_METHODS = ['newBox', 'updateBox', 'deleteBox', 'addBoxLine', 'deleteBoxLine', 'setBoxShipped', 'setLabelled'];
-function call(method, args) {
-  args = args || {};
-  if (WRITE_METHODS.indexOf(method) >= 0 && QUICK_METHODS.indexOf(method) < 0) args._withBoard = true;
-  return callRaw(method, args).then(function (r) {
-    if (r && r.__board) { setBoard(r.__board); return r.__result; }
-    return r;
+function call(method, args) { return callRaw(method, args || {}); }
+var idMap = {};   // photo sent in the background: temporary id -> real id
+function realId(id) { return idMap[id] || id; }
+function newId(letter) { return letter + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+function clone(o) { return JSON.parse(JSON.stringify(o)); }
+
+/* ---------- background saves ----------
+   save() changes the screen at once, writes the change to a list kept on this device, and sends the list
+   to the server one by one, in order. A change leaves the list only when the server says it is saved.
+   No connection: it keeps trying. Refused by the server: a red box stays until someone tries again or removes it.
+   Every change that adds something carries its own id, so sending it twice can't count it twice. */
+var OUT = [], outBusy = null, outStamp = 0, outNext = 0, outTry = 0, outTimer = null, outNet = false;
+var OUT_KEY = 'lm_out_' + newId('t');
+function outStore() {
+  var put = function () { if (OUT.length) localStorage.setItem(OUT_KEY, JSON.stringify(OUT)); else localStorage.removeItem(OUT_KEY); };
+  try { put(); } catch (e) { try { localStorage.removeItem('lm_board'); put(); } catch (e2) {} }   // device storage full: unsaved work matters more than the ready-made list
+}
+/** Take over changes left behind by a closed page. A page that is still open in another tab keeps its own. */
+function outLoad() {
+  var locks = navigator.locks && navigator.locks.request;
+  if (locks) navigator.locks.request(OUT_KEY, function () { return new Promise(function () {}); });
+  var take = function (key) {
+    var list; try { list = JSON.parse(localStorage.getItem(key) || '[]'); } catch (e) { list = []; }
+    list.forEach(function (o) {
+      if (o.state === 'sending') o.state = 'wait';
+      if (o.method === 'writeOff' && o.sent && o.state === 'wait') { o.state = 'fail'; o.err = UNSURE; }
+    });
+    OUT = list.concat(OUT); outStore(); localStorage.removeItem(key);
+    return list.length;
+  };
+  var keys = []; for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); if (k.indexOf('lm_out_') === 0 && k !== OUT_KEY) keys.push(k); }
+  keys.forEach(function (k) {
+    if (!locks) return take(k);
+    navigator.locks.request(k, { ifAvailable: true }, function (l) { if (l && take(k) && S.base) { rebuildBoard(); render(); outPump(); } });
   });
 }
-/* ---------- instant saves: change the screen now, save in the background, in order ---------- */
-var saveQ = Promise.resolve(), saveN = 0, idMap = {}, saveFailed = false;
-function realId(id) { return idMap[id] || id; }
-function saveDot(state) {
+var UNSURE = 'The connection dropped, so it may or may not have been done. Check the SAS sheet, then try again or remove this.';
+/** Do it on screen now, save it in the background. */
+function save(method, args, okMsg) {
+  var o = { id: newId('o'), method: method, args: clone(args), state: 'wait', at: Date.now(), title: outTitle(args) };
+  OUT.push(o); outStore();
+  applyLocal(o); render();
+  if (method !== 'uploadPhoto' || !S.dirty) refreshOpenSheet();   // a photo arriving must not wipe the numbers being typed
+  if (okMsg) toast(okMsg);
+  outPump();
+}
+function outTitle(a) {
+  if (!S.board) return '';
+  var r = a.row && rowBy(a.row), i = !r && S.board.issues.filter(function (x) { return x.id === a.id; })[0], b = !r && !i && (a.boxId || a.id) && boxBy(a.boxId || a.id);
+  return r ? r.title : i ? i.title : b ? boxName(b) : '';
+}
+var OUT_WHAT = {
+  receive: function (a) { return 'received ' + a.good + ' good' + (a.damaged ? ' + ' + a.damaged + ' damaged' : ''); },
+  correctReceived: function (a) { return 'corrected to ' + a.received + ' good, ' + a.damaged + ' damaged'; },
+  closeDelivery: 'nothing else coming', reopenDelivery: 'reopened', removeManual: 'hand-added stock removed',
+  setLabelled: function (a) { return a.value ? 'labels done' + (a.units !== undefined ? ' (' + a.units + ' in total)' : '') : 'labels not done'; },
+  saveProduct: 'product settings', setEan: 'barcode', addIssue: 'problem report', updateIssue: 'issue update', writeOff: function (a) { return a.units + ' written off'; },
+  newBox: 'new box', updateBox: 'box details', deleteBox: 'box deleted', addBoxLine: function (a) { return a.units + ' put in a box'; }, deleteBoxLine: 'taken out of a box',
+  setBoxShipped: function (a) { return a.shipped ? 'box shipped' : 'box not shipped'; }, saveBoxSizes: 'box sizes', hideRow: function (a) { return 'hidden (' + a.reason + ')'; }, unhideRow: 'un-hidden', uploadPhoto: 'photo'
+};
+function outWhat(o) { var w = OUT_WHAT[o.method]; return typeof w === 'function' ? w(o.args) : (w || o.method); }
+function outBad(o) { return o.state === 'fail' || o.state === 'ask'; }
+/** Changes that must wait because something they need did not save (e.g. boxing units whose delivery failed). */
+function outHeld(only) {
+  var row = {}, box = {}, noBox = {}, ph = {}, held = {};
+  var needsRow = ['receive', 'correctReceived', 'closeDelivery', 'setLabelled', 'saveProduct', 'addBoxLine', 'deleteBoxLine'];
+  OUT.forEach(function (o) {
+    var a = o.args, bx = a.boxId || (/Box/.test(o.method) && o.method !== 'saveBoxSizes' ? a.id : ''), bad = only ? o === only : outBad(o);
+    if (!bad) {
+      if ((needsRow.indexOf(o.method) >= 0 && row[a.row]) || (bx && noBox[bx]) ||
+        ((o.method === 'setBoxShipped' || o.method === 'deleteBox') && box[bx]) || (a.photoIds || []).some(function (p) { return ph[p]; })) held[o.id] = true;
+      else return;
+    }
+    if (needsRow.indexOf(o.method) >= 0) row[a.row] = 1;
+    if (bx) box[bx] = 1;
+    if (o.method === 'newBox') noBox[a.id] = 1;
+    if (o.method === 'uploadPhoto') ph[a.ph] = 1;
+  });
+  return held;
+}
+function outLive() { var h = outHeld(); return OUT.filter(function (o) { return !outBad(o) && !h[o.id]; }); }
+function rowUnsaved(n) { var h = outHeld(); return OUT.some(function (o) { return o.args.row === n && (outBad(o) || h[o.id]); }); }
+function outPump() {
+  clearTimeout(outTimer);
+  outShow();
+  if (outBusy || !S.tok || S.mustChange || !S.board) return;
+  var o = outLive()[0]; if (!o) return;
+  var wait = outNext - Date.now();
+  if (wait > 0) { outTimer = setTimeout(outPump, wait); return; }
+  var a = clone(o.args);
+  if (a.photoIds) a.photoIds = a.photoIds.map(realId);
+  o.state = 'sending'; o.sent = true; outBusy = o; outStamp++; outStore();
+  callRaw(o.method, a).then(function (r) { outSaved(o, r || {}); }, function (e) { outFailed(o, e); }).then(function () {
+    outBusy = null; outStamp++; outStore(); outPump();
+    if (!outLive().length) refreshSoon();
+  });
+}
+function outSaved(o, r) {
+  outTry = 0; outNext = 0; outNet = false;
+  if (r.repeat) { o.state = 'ask'; o.secs = r.repeat; return; }
+  OUT = OUT.filter(function (x) { return x !== o; });
+  // Keep the copy on this device up to date too, so a page opened in the next few seconds is right.
+  if (S.base) { applyLocal(o, S.base); storeBoard(); }
+  if (o.method === 'uploadPhoto') {
+    idMap[o.args.ph] = r.id; S.photoCache[r.id] = S.photoCache[o.args.ph];
+    var swap = function (p) { return p === o.args.ph ? r.id : p; };
+    OUT.forEach(function (x) { if (x.args.photoIds) x.args.photoIds = x.args.photoIds.map(swap); });
+    eachBoard(function (b) { b.rows.forEach(function (x) { x.photoId = swap(x.photoId); }); b.issues.forEach(function (i) { i.photos = i.photos.map(swap); }); });
+  }
+  if (o.method === 'newBox' && r.no) {
+    var was = S.board && boxBy(o.args.id), old = was && boxName(was);
+    if (was && was.no === o.args.no && r.no !== o.args.no) {   // the other device made a box at the same moment
+      eachBoard(function (b) { b.boxes.forEach(function (x) { if (x.id === o.args.id) { x.no = r.no; if (o.args.dg) x.note = 'DG' + r.no; } }); });
+      render(); if (!S.dirty) refreshOpenSheet();
+      alert('That box is ' + boxName(boxBy(o.args.id)) + ', not ' + old + ', because another box was made at the same time. Please change the number written on it.');
+    }
+  }
+  if (o.method === 'writeOff' && r.message) toast('Written off. ' + r.message);
+}
+function outFailed(o, e) {
+  var m = String(e.message || e), again = e.net || /lock|NetworkError|too many times|simultaneous/i.test(m);
+  if (/log in again|own password first/i.test(m)) { o.state = 'wait'; return; }   // carries on after the login
+  if (again && !(o.method === 'writeOff' && e.net)) {
+    o.state = 'wait'; outNet = !!e.net; outTry++;
+    outNext = Date.now() + [2, 4, 8, 15, 30][Math.min(outTry, 5) - 1] * 1000;
+    return;
+  }
+  outTry = 0; outNext = 0; outNet = false;
+  o.state = 'fail'; o.err = e.net ? UNSURE : m.replace(/^.*ALREADY_SAVED: /, '').replace(/^Error: /, '');
+}
+function saveDot(state, text) {
   var el = document.getElementById('saveDot');
   if (!el) { el = document.createElement('div'); el.id = 'saveDot'; document.body.appendChild(el); }
-  el.className = state; el.textContent = state === 'saving' ? 'Saving…' : state === 'saved' ? 'Saved ✓' : 'Not saved';
+  el.className = state; el.textContent = text;
   clearTimeout(el._t); if (state === 'saved') el._t = setTimeout(function () { el.className = 'gone'; }, 1500);
 }
-/** method/args go to the server; local() changes S.board straight away. Returns a promise for the server answer. */
-function qsave(method, args, local, okMsg) {
-  if (local) { try { local(); } catch (e) { console.error(e); } render(); refreshOpenSheet(); }
-  if (okMsg) toast(okMsg);
-  saveN++; saveDot('saving');
-  var p = saveQ.then(function () {
-    var a = {}; Object.keys(args).forEach(function (k) { a[k] = (k === 'id' || k === 'boxId') ? realId(args[k]) : args[k]; });
-    return call(method, a);
-  });
-  saveQ = p.then(function () {}, function () {});
-  return p.then(function (r) {
-    if (--saveN === 0) { saveDot(saveFailed ? 'error' : 'saved'); saveFailed = false; clearTimeout(qsave._t); qsave._t = setTimeout(function () { if (!saveN) loadBoard(true, true); }, 1200); }
-    return r;
-  }, function (e) {
-    saveFailed = true; saveN--; saveDot('error');
-    toast('Not saved: ' + e.message, true);
-    loadBoard(true, true);   // put the screen back to what the sheet really says
-    throw e;
-  });
+function outShow() {
+  var n = outLive().length, bad = OUT.filter(outBad), bar = document.getElementById('saveBar'), dot = document.getElementById('saveDot');
+  if (n && outNet) saveDot('error', 'No connection – ' + n + ' waiting to save');
+  else if (n) saveDot('saving', n > 1 ? 'Saving ' + n + '…' : 'Saving…');
+  else if (dot && (dot.className === 'saving' || dot.className === 'error')) { if (bad.length) dot.className = 'gone'; else saveDot('saved', 'Saved ✓'); }
+  if (!bad.length || !S.tok) { if (bar) bar.remove(); return; }
+  if (!bar) { bar = document.createElement('div'); bar.id = 'saveBar'; document.body.appendChild(bar); }
+  bar.innerHTML = bad.map(function (o) {
+    var held = Object.keys(outHeld(o)).length, ask = o.state === 'ask';
+    return '<div class="sb"><b style="color:var(--bad)">' + (ask ? 'Is this a second delivery?' : '⚠ Not saved') + '</b> ' + esc(o.title ? o.title.slice(0, 60) + ': ' : '') + '<b>' + esc(outWhat(o)) + '</b>' +
+      '<div class="meta">' + (ask ? 'The same numbers were already saved for this product ' + (o.secs < 60 ? o.secs + ' seconds' : Math.round(o.secs / 60) + ' min') + ' before.' : esc(o.err || '')) +
+      (held ? ' ' + held + ' later step' + (held === 1 ? ' is' : 's are') + ' waiting for this.' : '') + '</div>' +
+      '<div class="row" style="margin-top:8px"><button class="btn small primary" onclick="outRetry(\'' + o.id + '\')">' + (ask ? 'Yes, add it as well' : 'Try again') + '</button>' +
+      '<button class="btn small" onclick="outRemove(\'' + o.id + '\')">' + (ask ? 'No, count it once' : 'Remove') + '</button></div></div>';
+  }).join('');
 }
-function rowUnits(row, d) { // d = units going into (+) or out of (-) an open box
-  var r = rowBy(row); if (!r) return;
-  r.packed += d; r.boxedNotShipped += d; r.loose = Math.max(0, r.loose - d); r.readyLoose = Math.max(0, r.readyLoose - d);
+function outBy(id) { return OUT.filter(function (o) { return o.id === id; })[0]; }
+function outRetry(id) {
+  var o = outBy(id); if (!o) return;
+  if (o.state === 'ask') o.args.again = true;
+  o.state = 'wait'; outNext = 0; outStore(); outPump();
 }
-// Pick up changes made on the other phone/laptop: when the app comes back on screen, and every 45 s.
-document.addEventListener('visibilitychange', function () { if (!document.hidden && S.board && S.tok) loadBoard(true, true); });
+function outRemove(id) {
+  var o = outBy(id); if (!o) return;
+  var ask = o.state === 'ask', held = ask ? {} : outHeld(o), n = Object.keys(held).length;
+  if (!ask && !confirm('Remove this?\n\n' + (o.title ? o.title + ': ' : '') + outWhat(o) + '\n\nIt will NOT be saved' + (n ? ', and nor will the ' + n + ' later step' + (n === 1 ? '' : 's') + ' waiting for it' : '') + '.')) return;
+  OUT = OUT.filter(function (x) { return x !== o && !held[x.id]; }); outStamp++; outStore();
+  rebuildBoard(); render(); refreshOpenSheet(); outPump(); refreshSoon();
+}
+window.addEventListener('online', function () { outNext = 0; outPump(); });
+window.addEventListener('beforeunload', function (e) { if (OUT.length && S.tok) { e.preventDefault(); e.returnValue = ''; } });
+// Typing in an open product/box: a refresh in the background must not wipe it.
+document.addEventListener('input', function (e) { var s = $('.sheet'); if (s && s.contains(e.target)) S.dirty = true; }, true);
+// Holding Enter down must not run through several stages (e.g. print) by itself.
+document.addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.repeat && !/TEXTAREA/.test(e.target.tagName)) { e.preventDefault(); e.stopPropagation(); } }, true);
+
+/* ---------- what each change does to the screen (the same sums as the server) ---------- */
+function nowUk() { var d = new Date(), p = function (n) { return ('0' + n).slice(-2); }; return p(d.getDate()) + '/' + p(d.getMonth() + 1) + '/' + d.getFullYear() + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); }
+function recalc(r) {
+  var out = Math.max(r.unitsShipped || 0, r.packed || 0);
+  r.loose = Math.max(0, r.received - out);
+  r.labelledUnits = Math.min(r.labelledUnits || 0, r.received);
+  r.readyLoose = Math.max(0, Math.min(r.loose, r.labelledUnits - out));
+  r.needLabels = r.loose - r.readyLoose;
+  r.labelled = r.received > 0 && r.labelledUnits >= r.received;
+  r.outstanding = r.closed ? 0 : Math.max(0, r.qty - r.received - r.damaged);
+}
+function boxUnits(row, d) { var r = rowBy(row); if (!r) return; r.packed += d; r.boxedNotShipped = Math.max(0, r.boxedNotShipped + d); recalc(r); }
+function hasIssue(row) { return S.board.issues.some(function (i) { return i.row === row && i.status !== 'Resolved'; }); }
+var LOCAL = {
+  receive: function (a, r) {
+    if (!r) return;
+    r.received += a.good; r.damaged += a.damaged; if (a.expiry) r.expiry = a.expiry;
+    r.receipts.push({ at: nowUk(), good: a.good, damaged: a.damaged, by: S.who, note: a.note });
+    if (r.autoClosed) { r.autoClosed = false; r.closed = false; }
+    if (a.closeDelivery || r.received + r.damaged >= r.qty) { r.closed = true; if (r.received + r.damaged < r.qty) r.hasOpenIssue = true; }
+    if (a.damaged) r.hasOpenIssue = true;
+    if (r.received && /^ordered$/i.test(r.status)) r.status = 'Received';
+    recalc(r);
+  },
+  correctReceived: function (a, r) {
+    if (!r) return;
+    if (a.received !== r.received || a.damaged !== r.damaged) r.receipts.push({ at: nowUk(), good: a.received - r.received, damaged: a.damaged - r.damaged, by: S.who, note: 'Correction' + (a.note ? ' – ' + a.note : '') });
+    r.received = a.received; r.damaged = a.damaged; r.autoClosed = false; r.closed = a.received + a.damaged >= r.qty; recalc(r);
+  },
+  closeDelivery: function (a, r) { if (!r) return; r.closed = true; if (r.received + r.damaged < r.qty) r.hasOpenIssue = true; recalc(r); },
+  reopenDelivery: function (a, r) { if (!r) return; r.closed = false; recalc(r); },
+  removeManual: function (a) { S.board.rows = S.board.rows.filter(function (x) { return x.row !== a.row; }); },
+  setLabelled: function (a, r) {
+    if (!r) return;
+    var out = Math.min(r.received, Math.max(r.unitsShipped || 0, r.packed || 0));
+    r.labelledUnits = !a.value ? out : a.units !== undefined ? Math.min(r.received, Math.max(out, a.units)) : r.received; recalc(r);
+  },
+  saveProduct: function (a) {
+    S.board.rows.forEach(function (r) {
+      if (r.asin !== a.asin) return;
+      r.fnsku = a.fnsku; r.packSize = Math.max(1, Math.floor(Number(a.packSize) || 1)); r.packNote = a.packNote || '';
+      ['sku', 'listing', 'expiryRequired', 'dg', 'prepCategory'].forEach(function (k) { if (a[k] !== undefined) r[k] = a[k]; });
+      if (a.minShelfDays !== undefined) r.minShelfDays = Number(a.minShelfDays) || 90;
+    });
+  },
+  setEan: function (a, r) { if (r) r.ean = a.ean; },
+  hideRow: function (a, r) {
+    S.board.rows = S.board.rows.filter(function (x) { return x.row !== a.row; });
+    S.board.hidden = (S.board.hidden || []).filter(function (x) { return x.row !== a.row; }).concat([{ row: a.row, asin: a.asin, title: r ? r.title : a.asin, reason: a.reason, at: nowUk(), by: S.who }]);
+  },
+  unhideRow: function (a) { S.board.hidden = (S.board.hidden || []).filter(function (x) { return x.row !== a.row; }); },
+  addIssue: function (a, r) {
+    if (S.board.issues.some(function (i) { return i.id === a.id; })) return;
+    S.board.issues.push({ id: a.id, created: nowUk(), row: a.row, asin: a.asin, title: r ? r.title : '', type: a.type, units: Number(a.units) || 0, unitCost: r ? r.cost : '', supplier: r ? r.supplier : '', orderInfo: r ? r.notes : '', photos: a.photoIds || [], status: 'Open', notes: a.notes, by: S.who, resolvedAt: '' });
+    if (r) r.hasOpenIssue = true;
+  },
+  updateIssue: function (a) {
+    var i = S.board.issues.filter(function (x) { return x.id === a.id; })[0]; if (!i) return;
+    if (a.status) i.status = a.status; if (a.notes !== undefined) i.notes = a.notes;
+    if (a.status === 'Resolved') i.resolvedAt = nowUk();
+    var r = rowBy(i.row); if (r) r.hasOpenIssue = hasIssue(i.row);
+  },
+  writeOff: function (a) { LOCAL.updateIssue({ id: a.id, status: 'Resolved' }); },
+  newBox: function (a) {
+    if (boxBy(a.id)) return;
+    S.board.boxes.push({ id: a.id, no: a.no, created: nowUk(), weight: '', l: '', w: '', h: '', status: 'Packing', shippedAt: '', note: a.dg ? 'DG' + a.no : '', inShipment: false, lines: [] });
+  },
+  updateBox: function (a) {
+    var b = boxBy(a.id); if (!b) return;
+    ['weight', 'l', 'w', 'h', 'note', 'inShipment'].forEach(function (k) { if (a[k] !== undefined) b[k] = a[k]; });
+    if (Number(a.no)) b.no = Number(a.no); if (a.status) b.status = a.status;
+  },
+  deleteBox: function (a) {
+    var b = boxBy(a.id); if (!b) return;
+    S.board.boxes = S.board.boxes.filter(function (x) { return x !== b; });
+    b.lines.forEach(function (l) { boxUnits(l.row, -l.units); });
+  },
+  addBoxLine: function (a, r) {
+    var b = boxBy(a.boxId); if (!b || !r || b.lines.some(function (l) { return l.id === a.id; })) return;
+    b.lines.push({ id: a.id, row: r.row, asin: r.asin, fnsku: r.fnsku, title: r.title, units: a.units, expiry: a.expiry, dg: !!r.dg });
+    boxUnits(r.row, a.units);
+  },
+  deleteBoxLine: function (a) {
+    S.board.boxes.forEach(function (b) { b.lines = b.lines.filter(function (l) { if (l.id !== a.id) return true; boxUnits(l.row, -l.units); return false; }); });
+  },
+  setBoxShipped: function (a) {
+    var b = boxBy(a.id); if (!b || (b.status === 'Shipped') === a.shipped) return;
+    b.status = a.shipped ? 'Shipped' : 'Ready'; if (a.shipped) b.inShipment = false;
+    b.lines.forEach(function (l) {
+      var r = rowBy(l.row), d = a.shipped ? l.units : -l.units; if (!r) return;
+      r.boxedNotShipped = Math.max(0, r.boxedNotShipped - d); if (!r.manual) r.unitsShipped = Math.max(0, (r.unitsShipped || 0) + d); recalc(r);
+    });
+  },
+  saveBoxSizes: function (a) { S.board.boxSizes = a.sizes; },
+  uploadPhoto: function (a) { S.photoCache[a.ph] = a.dataUrl; if (a.kind === 'product') S.board.rows.forEach(function (r) { if (r.asin === a.asin) r.photoId = a.ph; }); }
+};
+function onBoard(b, fn) { var cur = S.board; S.board = b; try { fn(b); } catch (e) { console.error(e); } finally { S.board = cur; } }
+function eachBoard(fn) { [S.board, S.base].forEach(function (b) { if (b) onBoard(b, fn); }); }
+function applyLocal(o, b) { if (b || S.board) onBoard(b || S.board, function () { LOCAL[o.method](clone(o.args), o.args.row ? rowBy(o.args.row) : null); }); }
+/** Screen = the last answer from the sheet + everything not saved yet. */
+function rebuildBoard() { if (!S.base) return; S.board = clone(S.base); OUT.forEach(function (o) { applyLocal(o); }); }
+function storeBoard() { try { localStorage.setItem('lm_board', JSON.stringify(S.base)); } catch (e) {} }
+
+/* ---------- keeping up with the other phone/laptop ---------- */
+function refreshSoon() { clearTimeout(refreshSoon._t); refreshSoon._t = setTimeout(function () { if (S.tok && !outLive().length) loadBoard(true, true); }, 2000); }
+document.addEventListener('visibilitychange', function () { if (!document.hidden && S.board && S.tok) { outPump(); if (Date.now() - (S.boardAt || 0) > 15000) loadBoard(true, true); } });
 setInterval(function () {
-  if (document.hidden || !S.board || !S.tok || saveN) return;
-  var ae = document.activeElement; if (ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) return;
+  if (document.hidden || !S.board || !S.tok || S.mustChange || outLive().length || busyCount > 0) return;
+  var ae = document.activeElement; if (S.dirty || (ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName) && ae.value)) return;
   loadBoard(true, false);
 }, 45000);
 function setBoard(b) {
-  S.board = b; S.boardAt = Date.now();
-  try { localStorage.setItem('lm_board', JSON.stringify(b)); } catch (e) {}
+  var row = S.openRow, box = S.openBox, seen = function () { return JSON.stringify([row && S.board && rowBy(row), box && S.board && boxBy(box), row || box ? S.board.boxes.map(function (x) { return [x.id, x.no, x.note, x.status, x.lines.length]; }) : 0]); };
+  var before = S.board && (row || box) ? seen() : '';
+  S.base = b; S.boardAt = Date.now(); storeBoard(); rebuildBoard();
+  var q = $('#q'), typing = q && document.activeElement === q ? [q.selectionStart, q.selectionEnd] : null;
   render();
-  // Don't redraw an open box/product while someone is typing in it.
+  if (typing && (q = $('#q'))) { q.focus(); q.setSelectionRange(typing[0], typing[1]); }
+  // Redraw an open product/box only if it changed and nobody is typing in it.
   var ae = document.activeElement;
-  if (!(ae && $('.sheet') && $('.sheet').contains(ae) && /INPUT|TEXTAREA|SELECT/.test(ae.tagName))) refreshOpenSheet();
+  if ((row || box) && seen() !== before && !S.dirty && !(ae && $('.sheet') && $('.sheet').contains(ae) && /INPUT|TEXTAREA|SELECT/.test(ae.tagName) && ae.value)) refreshOpenSheet();
+  outPump();
 }
 function callRaw(method, args) {
   if (IN_GAS) return new Promise(function (resolve, reject) {
@@ -279,14 +515,17 @@ function callRaw(method, args) {
   });
   if (!API_URL) return Promise.reject(new Error('App link not set'));
   var once = function () {
-    return fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ token: S.tok, method: method, args: args || {} }) })
+    // A request that hangs (weak signal) is given up after a while and sent again.
+    var ab = window.AbortController ? new AbortController() : null, tm = ab && setTimeout(function () { ab.abort(); }, method === 'amzPull' || method === 'amzShip' ? 330000 : 75000);
+    var done = function () { clearTimeout(tm); };
+    return fetch(API_URL, { signal: ab ? ab.signal : undefined, method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ token: S.tok, method: method, args: args || {} }) })
       .catch(function () { var e = new Error('Could not reach the app server. Check the internet connection.'); e.net = true; throw e; })
-      .then(function (r) { return r.text().then(function (t) {
-        try { return JSON.parse(t); } catch (x) { var e = new Error('The server sent an unreadable reply (HTTP ' + r.status + '). Try again.'); e.net = true; e.detail = t.slice(0, 150); throw e; }
+      .then(function (r) { return r.text().catch(function () { var e = new Error('Could not reach the app server. Check the internet connection.'); e.net = true; throw e; }).then(function (t) {
+        done(); try { return JSON.parse(t); } catch (x) { var e = new Error('The server sent an unreadable reply (HTTP ' + r.status + '). Try again.'); e.net = true; e.detail = t.slice(0, 150); throw e; }
       }); });
   };
   // receive carries a saveId, so the server counts it once even if it arrives twice.
-  var safe = ['board', 'ping', 'updateBox', 'setBoxShipped', 'setLabelled', 'security'].indexOf(method) >= 0 || (method === 'receive' && !!(args && args.saveId));
+  var safe = ['board', 'ping', 'updateBox', 'setBoxShipped', 'setLabelled', 'security'].indexOf(method) >= 0 || ((method === 'receive' || method === 'addManual') && !!(args && args.saveId));
   return once().catch(function (e) {
     if (!e.net) throw e;
     if (method !== 'logClientError') setTimeout(function () { callRaw('logClientError', { method: method, message: e.message + ' ' + (e.detail || '') }).catch(function () {}); }, 3000);
@@ -310,13 +549,16 @@ function loadBoard(silent, fresh) {
   // A change already brought back a fresh board a moment ago: no need to ask again.
   if (silent && !fresh && S.boardAt && Date.now() - S.boardAt < 3000) return Promise.resolve();
   if (!silent) busy(true);
-  var t0 = Date.now();
+  outPump();
+  var t0 = Date.now(), stamp = outStamp;
   return call('board', fresh ? { fresh: true } : {}).then(function (b) {
-    if (silent && saveN > 0) return;   // a save is still going: its own refresh will follow
-    S.lastLoad = { ms: Date.now() - t0, serverMs: b.serverMs, cached: b.cached, version: b.version };
     if (!silent) busy(false);
+    S.lastLoad = { ms: Date.now() - t0, serverMs: b.serverMs, cached: b.cached, version: b.version };
+    // Something was saved while this was being read, so it may be missing from it: keep the screen and read again after.
+    if (S.board && (stamp !== outStamp || outLive().length)) { if (!outLive().length) refreshSoon(); return; }
     setBoard(b);
-  }).catch(function (e) { if (!silent) busy(false); toast(e.message, true); });
+    if (stamp !== outStamp) refreshSoon();
+  }).catch(function (e) { if (!silent) busy(false); if (!silent || !e.net) toast(e.message, true); });
 }
 
 /* ================================================================ utils */
@@ -340,6 +582,7 @@ function shelfCheck(r, uk) {
 }
 function digits(s) { return String(s || '').replace(/\D/g, '').replace(/^0+/, ''); }
 function toast(msg, err) {
+  document.querySelectorAll('.toast:not(.err)').forEach(function (x) { x.remove(); });
   var t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg;
   document.body.appendChild(t); setTimeout(function () { t.remove(); }, err ? 5000 : 2500);
 }
@@ -441,7 +684,10 @@ function pickPhotos(multiple) {
 function uploadFiles(files, kind, asin) {
   return Promise.all(files.map(function (f) {
     return compressImage(f).then(function (d) {
-      return run('uploadPhoto', { dataUrl: d, kind: kind, asin: asin, name: kind + '-' + asin, by: S.who }).then(function (r) { S.photoCache[r.id] = d; return r.id; });
+      // Shown at once and sent in the background; the temporary id is swapped for the real one when it arrives.
+      var ph = newId('ph'); S.photoCache[ph] = d;
+      save('uploadPhoto', { ph: ph, dataUrl: d, kind: kind, asin: asin, name: kind + '-' + asin });
+      return ph;
     });
   }));
 }
@@ -477,7 +723,17 @@ function render() {
   if (S.tab === 'issues') html += issuesHtml();
   app.innerHTML = html;
   var q = $('#q'); q.oninput = function () { S.q = q.value; var pos = q.selectionStart; render(); var q2 = $('#q'); q2.focus(); q2.setSelectionRange(pos, pos); };
+  q.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); searchEnter(); } };
   renderNav();
+}
+/** Enter in the search box opens the product (or the one line it matches). */
+function searchEnter() {
+  var v = S.q.trim(); if (!v) return;
+  var hits = S.board.rows.filter(matchesQ), inb = hits.filter(isInbound), here = S.tab === 'inbound' ? inb : hits;
+  var one = here.length === 1 ? here[0] : inb.length === 1 ? inb[0] : hits.length === 1 ? hits[0] : null;
+  if (one) { S.q = ''; render(); return openRow(one.row); }
+  if (/^\d{8,14}$/.test(v) || /^(B0|X0)[A-Z0-9]{8}$/i.test(v)) { S.q = ''; S.scanBox = null; S.scanManual = false; render(); return onScanned(v); }
+  toast(hits.length ? hits.length + ' products match. Type a bit more, or pick one from the list.' : 'Nothing matches “' + v + '”', !hits.length);
 }
 function renderNav(hide) {
   var nav = document.getElementById('nav');
@@ -569,7 +825,7 @@ function openAccount() {
       var n = readPw('aa'); if (!n) return;
       run('changePassword', { who: 'Arun', current: $('#aaCur').value, newPassword: n }, 'Arun\'s password set. Arun will need to log in again.').then(function () { openAccount(); });
     };
-    $('#loGo').onclick = function () { run('logout', {}).catch(function () {}).then(function () { localStorage.removeItem('lm_tok'); localStorage.removeItem('lm_board'); S.tok = ''; S.board = null; closeSheet(); render(); }); };
+    $('#loGo').onclick = function () { if (OUT.length && !confirm(OUT.length + ' change' + (OUT.length === 1 ? ' is' : 's are') + ' not saved yet. They stay on this device and are saved after the next login here.\n\nLog out anyway?')) return; run('logout', {}).catch(function () {}).then(function () { localStorage.removeItem('lm_tok'); localStorage.removeItem('lm_board'); S.tok = ''; S.board = null; closeSheet(); render(); }); };
     var all = $('#loAll'); if (all) all.onclick = function () {
       if (!confirm('Log Billy and Arun out on every phone and laptop?')) return;
       run('logout', { everyone: true }, 'Everyone logged out').then(function () { localStorage.removeItem('lm_tok'); localStorage.removeItem('lm_board'); S.tok = ''; S.board = null; closeSheet(); render(); });
@@ -674,6 +930,11 @@ function amzPullOne(r, auto) {
   var out = $('#amzOneOut'); if (out) out.textContent = 'Asking Amazon…';
   (auto ? call : run)('amzPull', { asin: r.asin }).then(function (res) {
     var f = res && res.found && res.found[r.asin];
+    if (f && f.fnsku) {
+      eachBoard(function (b) { b.rows.forEach(function (x) { if (x.asin === r.asin) { x.fnsku = f.fnsku; if (f.listing) x.listing = f.listing; } }); });
+      if (S.openRow === r.row && !S.dirty) refreshOpenSheet();
+    }
+    refreshSoon();
     var msg = f && f.fnsku ? 'Amazon: FNSKU ' + f.fnsku + (f.listing === 'active' ? ', listing active ✓' : '') : 'Amazon has no FBA listing with an FNSKU for ' + r.asin + ' yet. A brand-new listing can take a little while to show; try again in a few minutes.';
     if (res && res.errors && res.errors.length) msg = 'Amazon problem: ' + res.errors[0];
     var o = $('#amzOneOut'); if (o) o.textContent = msg;
@@ -683,6 +944,7 @@ function amzPullOne(r, auto) {
 function amzPullAll() {
   toast('Asking Amazon… this can take up to a minute');
   run('amzPull', {}).then(function (res) {
+    refreshSoon();
     var f = (res && res.filled) || {};
     toast('Amazon checked ' + (res.asked || 0) + ' products: ' + (f.FNSKU || 0) + ' FNSKUs, ' + (f.relisted || 0) + ' relisted, ' + (f.ImageUrl || 0) + ' photos added' + (res.errors && res.errors.length ? '. Problem: ' + res.errors[0] : ''));
   }).catch(function () {});
@@ -694,7 +956,7 @@ function refreshOpenSheet() {
 function showSheet(inner) {
   var s = $('.sheet');
   if (!s) { s = document.createElement('div'); s.className = 'sheet'; document.body.appendChild(s); s.addEventListener('click', function (e) { if (e.target === s) closeSheet(); }); }
-  s.innerHTML = '<div class="panel">' + inner + '</div>';
+  s.innerHTML = '<div class="panel">' + inner + '</div>'; S.dirty = false;
 }
 function closeSheet() { var s = $('.sheet'); if (s) s.remove(); S.openRow = null; S.openBox = null; S.boxPick = null; stopScanner(); }
 
@@ -702,22 +964,7 @@ function packText(r) {
   return 'Multipack: each sellable unit is ' + r.packSize + ' items. Put ' + r.packSize + ' together, bag or shrink-wrap them, cover the single-item barcodes, ' +
     'add a “Sold as set – do not separate” sticker, then put ONE FNSKU label on the outside.';
 }
-/* One save id per delivery: kept until the server confirms it, so tapping Save twice can't count it twice. */
-var RCV = { id: {}, busy: {} };
-function rcvId(row) { return RCV.id[row] || (RCV.id[row] = 'R' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)); }
-function saveReceive(a) {
-  a.saveId = rcvId(a.row);
-  return run('receive', a).then(function (res) {
-    if (!(res && res.repeat)) { delete RCV.id[a.row]; toast('Saved. SAS sheet updated.'); return res; }
-    var what = [a.good ? a.good + ' good' : '', a.damaged ? a.damaged + ' damaged' : ''].filter(String).join(' and ');
-    if (!confirm('You already saved ' + what + ' for this product ' + (res.repeat < 60 ? res.repeat + ' seconds' : Math.round(res.repeat / 60) + ' min') + ' ago.\n\nOK = this is another delivery, add it as well.\nCancel = don\'t count it twice.')) { delete RCV.id[a.row]; toast('Not counted twice.'); return res; }
-    a.again = true;
-    return saveReceive(a);
-  }, function (e) {
-    if (String(e.message).indexOf('ALREADY_SAVED') >= 0) { delete RCV.id[a.row]; toast(e.message.replace(/^.*ALREADY_SAVED: /, ''), true); loadBoard(true, true); }
-    throw e;
-  });
-}
+var RCV = {};   // the last delivery saved for each line on this device, to catch the same one typed twice
 function productHtml(r) {
   if (!r) return '<div class="top"><div class="h">Not found</div><button class="btn small" onclick="closeSheet()">Close</button></div>';
   var h = '<div class="top"><div class="h">' + esc(r.title) + '</div><button class="btn small" onclick="closeSheet()">✕</button></div>';
@@ -741,6 +988,8 @@ function productHtml(r) {
   if (prepNeeded(r)) h += '<div class="notice warn"><b>🫧 Prep needed: ' + esc(prepNeeded(r)) + '</b><br>Amazon\'s prep category for this product is ' + esc(prepLabel(r.amzPrep === 'FC_PROVIDED' ? r.amzPrep : (r.prepCategory || r.amzPrep))) + '. Do this to every unit before labelling, and put the FNSKU label on the outside of the bag.</div>';
   if (isHazmat(r)) h += '<div class="notice warn"><b>⚠ Dangerous goods (DG)</b><br>Amazon classes this as dangerous goods. Check it is allowed in your shipment and pack it safely.</div>';
 
+  if (rowUnsaved(r.row)) h += '<div class="notice bad"><b>Not saved yet.</b> A change to this product did not save. See the red box at the bottom of the screen.</div>';
+
   // Receive
   if (r.manual) {
     h += '<div class="notice blue"><b>✋ Added by hand</b> by ' + esc(String(r.supplier || '').replace('Added by hand by ', '')) + ' on ' + esc(r.purchaseDate) + ' (not from a SAS delivery, nothing is written to the SAS sheet).' +
@@ -750,6 +999,7 @@ function productHtml(r) {
     h += '<div class="box"><h3>Receive</h3>' +
       '<div class="row"><div class="field"><label>Good ' + unitWord + ' received now <span class="meta">(not the damaged ones)</span></label><input class="big" id="rcvGood" type="number" inputmode="numeric" min="0" placeholder="0"></div>' +
       '<div class="field"><label>Damaged ' + unitWord + '</label><input class="big" id="rcvDmg" type="number" inputmode="numeric" min="0" placeholder="0"></div></div>' +
+      (r.outstanding > 0 ? '<button class="btn small" id="rcvAll" style="margin:0 0 10px">✓ All ' + r.outstanding + ' arrived, none damaged</button>' : '') +
       (r.packSize > 1 ? '<div class="meta" id="packCalc" style="margin:-4px 0 8px"></div>' : '') +
       '<div id="dmgPhotos" style="display:none" class="field"><label>Photos of the damage (for the refund claim)</label><div class="row"><button class="btn small" id="dmgPhotoBtn">📷 Add photos</button></div><div class="photos" id="dmgPhotoList"></div></div>' +
       (r.expiryRequired
@@ -757,7 +1007,7 @@ function productHtml(r) {
         : '<div class="field" style="opacity:.45"><label>Use-by / expiry date – not needed for this product <a href="#" id="rcvExpOn" style="opacity:1">add one anyway</a></label><input id="rcvExp" type="date" disabled value="' + isoDay(r.expiry) + '"></div>') +
       '<div class="field"><label>Note (optional)</label><input id="rcvNote" placeholder="e.g. box crushed, 2 tins dented"></div>' +
       '<label style="display:flex;gap:10px;align-items:flex-start;margin-bottom:12px;font-size:14px"><input type="checkbox" id="rcvClose" style="width:20px;height:20px;flex:none;margin-top:1px"> <span>Nothing else is coming for this order line (flag any shortfall)</span></label>' +
-      '<button class="btn ok" style="width:100%" id="rcvSave"' + (RCV.busy[r.row] ? ' disabled>Saving…' : '>Save received') + '</button></div>';
+      '<button class="btn ok" style="width:100%" id="rcvSave">Save received</button></div>';
   } else {
     h += r.autoClosed ? '<div class="notice ok">This line has already been received and partly shipped (status “' + esc(r.status) + '”).</div>'
       : '<div class="notice ok">Receiving is closed for this line. <button class="btn small" id="reopen">Reopen</button></div>';
@@ -833,13 +1083,14 @@ function bindProduct(r) {
   if (!r) return;
   var dmgPhotos = [], issPhotos = [];
   var addPhoto = $('#addPhoto');
-  addPhoto.onclick = function () { pickPhotos(false).then(function (f) { if (!f.length) return; uploadFiles(f, 'product', r.asin).then(function () { toast('Photo saved'); loadBoard(true); }); }); };
+  addPhoto.onclick = function () { pickPhotos(false).then(function (f) { if (!f.length) return; uploadFiles(f, 'product', r.asin).then(function () { toast('Photo added'); }); }); };
   var good = $('#rcvGood'), dmg = $('#rcvDmg');
   if (good) {
     // Keyboard flow: Enter in the units box -> expiry date (only if needed) -> Enter saves.
     var nextFromUnits = function (e) { if (e.key === 'Enter') { e.preventDefault(); var x = $('#rcvExp'); if (x && !x.disabled) { x.focus(); } else $('#rcvSave').click(); } };
     good.addEventListener('keydown', nextFromUnits); dmg.addEventListener('keydown', nextFromUnits);
     if ($('#rcvExp')) $('#rcvExp').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); $('#rcvSave').click(); } });
+    if ($('#rcvAll')) $('#rcvAll').onclick = function () { good.value = r.outstanding; dmg.value = ''; upd(); S.dirty = true; var x = $('#rcvExp'); if (x && !x.disabled && !x.value) x.focus(); else $('#rcvSave').click(); };
     if ($('#rcvExpOn')) $('#rcvExpOn').onclick = function (e) { e.preventDefault(); var x = $('#rcvExp'); x.disabled = false; x.parentNode.style.opacity = 1; x.focus(); };
     var upd = function () {
       $('#dmgPhotos').style.display = Number(dmg.value) > 0 ? 'block' : 'none';
@@ -851,6 +1102,8 @@ function bindProduct(r) {
     good.oninput = upd; dmg.oninput = upd;
     $('#dmgPhotoBtn').onclick = function () { pickPhotos(true).then(function (f) { if (!f.length) return; uploadFiles(f, 'issue', r.asin).then(function (ids) { dmgPhotos = dmgPhotos.concat(ids); $('#dmgPhotoList').innerHTML = dmgPhotos.map(function (id) { return '<img src="' + S.photoCache[id] + '">'; }).join(''); }); }); };
     $('#rcvSave').onclick = function () {
+      r = rowBy(r.row) || r;
+      var rcvNote = $('#rcvNote').value, rcvClose = $('#rcvClose').checked;
       var g = Math.floor(Number(good.value) || 0), d = Math.floor(Number(dmg.value) || 0);
       var items = '';
       if (r.packSize > 1) items = (g * r.packSize) + ' good items, ' + (d * r.packSize) + ' damaged items';
@@ -863,29 +1116,28 @@ function bindProduct(r) {
       // e.g. 20 ordered, typed 20 good + 1 damaged: the damaged one was counted in the good number too.
       if (extra > 0 && d > 0 && extra <= d && g - extra >= 0 && confirm('Only ' + r.qty + ' were ordered. Did the ' + g + ' include the damaged one' + (d === 1 ? '' : 's') + '?\n\nOK = save ' + (g - extra) + ' good + ' + d + ' damaged (' + (g - extra) + ' labels).\nCancel = keep ' + g + ' good.')) { g -= extra; after = r.qty; }
       else if (after > r.qty && !confirm('That makes ' + after + ' units but only ' + r.qty + ' were ordered. Save anyway?')) return;
-      if (RCV.busy[r.row]) return;
-      RCV.busy[r.row] = true;
-      this.disabled = true; this.textContent = 'Saving…';
-      try { document.activeElement.blur(); } catch (x) {}
-      // After saving: Enter = print labels for the good units (damaged ones get no label).
+      // The same numbers typed twice within 3 minutes on this device: ask before adding them again.
+      var last = RCV[r.row], again = false;
+      if (last && (g || d) && last.g === g && last.d === d && Date.now() - last.at < 180000) {
+        if (!confirm('You already saved ' + [g ? g + ' good' : '', d ? d + ' damaged' : ''].filter(String).join(' and ') + ' for this product a moment ago.\n\nOK = this is another delivery, add it as well.\nCancel = don\'t count it twice.')) return;
+        again = true;
+      }
+      // Straight on to the next stage: Enter = print labels for the good units (damaged ones get no label). The save runs in the background.
       S.flow = g > 0 ? { row: r.row, step: 'print', at: Date.now() } : null;
-      var p = (g || d) ? saveReceive({ row: r.row, asin: r.asin, good: g, damaged: d, items: items, note: $('#rcvNote').value, closeDelivery: $('#rcvClose').checked, photoIds: dmgPhotos, expiry: rexp, by: S.who })
-        : run('closeDelivery', { row: r.row, asin: r.asin, by: S.who }, 'Line closed');
-      p.then(function () {
-        delete RCV.busy[r.row];
-        if (!g) { closeSheet(); S.tab = 'inbound'; render(); return; }
-        if (S.openRow === r.row) refreshOpenSheet();
-        loadBoard(true);
-      }).catch(function () { S.flow = null; delete RCV.busy[r.row]; var sb = $('#rcvSave'); if (sb && S.openRow === r.row) { sb.disabled = false; sb.textContent = 'Save received'; } });
+      if (!g) { closeSheet(); S.tab = 'inbound'; }
+      if (g || d) {
+        RCV[r.row] = { g: g, d: d, at: Date.now() };
+        save('receive', { row: r.row, asin: r.asin, saveId: newId('R'), again: again, good: g, damaged: d, items: items, note: rcvNote, closeDelivery: rcvClose, photoIds: dmgPhotos, expiry: rexp }, 'Received ' + (g + d));
+      } else save('closeDelivery', { row: r.row, asin: r.asin }, 'Line closed');
     };
   }
   bindQuickBox(r);
   var mrm = $('#manualRemove');
   if (mrm) mrm.onclick = function () {
     if (!confirm('Remove these ' + r.received + ' hand-added units from the app?')) return;
-    run('removeManual', { row: r.row }, 'Removed').then(function () { closeSheet(); render(); });
+    closeSheet(); save('removeManual', { row: r.row }, 'Removed');
   };
-  var reopen = $('#reopen'); if (reopen) reopen.onclick = function () { run('reopenDelivery', { row: r.row, asin: r.asin }, 'Reopened').then(function () { loadBoard(true); }); };
+  var reopen = $('#reopen'); if (reopen) reopen.onclick = function () { save('reopenDelivery', { row: r.row, asin: r.asin }, 'Reopened'); };
 
   var fn = $('#lblFnsku'), qty = $('#lblQty');
   var prev = function () { renderLabels($('#lblPreview'), (fn.value || '').trim().toUpperCase(), r.title, 1); };
@@ -895,19 +1147,17 @@ function bindProduct(r) {
     if (!/^[A-Z0-9]{10}$/.test(code)) return toast('Enter the 10-character FNSKU first', true);
     var n = Math.floor(Number(qty.value) || 0); if (n < 1) return toast('How many labels?', true);
     if (n > 300 && !confirm('Print ' + n + ' labels?')) return;
-    var save = code !== r.fnsku ? run('saveProduct', { asin: r.asin, fnsku: code, packSize: r.packSize, packNote: r.packNote, by: S.who }) : Promise.resolve();
-    save.then(function () {
-      var newCode = code !== r.fnsku, now = rowBy(r.row) || r;
-      printLabels(code, r.title, n);
-      // Only the labels that really printed count (the printer can jam, or the print can be cancelled), so ask.
-      var m = Math.min(n, now.needLabels);
-      S.printAsk = m > 0 ? { row: r.row, n: m } : null;
-      S.flow = { row: r.row, step: m > 0 ? 'printed' : 'box', at: Date.now() };
-      if (S.openRow === r.row) refreshOpenSheet();
-      if (newCode) loadBoard(true);
-    });
+    if (code !== r.fnsku) save('saveProduct', { row: r.row, asin: r.asin, fnsku: code, packSize: r.packSize, packNote: r.packNote });
+    var now = rowBy(r.row) || r;
+    printLabels(code, r.title, n);
+    // Only the labels that really printed count (the printer can jam, or the print can be cancelled), so ask.
+    var m = Math.min(n, now.needLabels);
+    S.printAsk = m > 0 ? { row: r.row, n: m } : null;
+    S.flow = { row: r.row, step: m > 0 ? 'printed' : 'box', at: Date.now() };
+    if (S.openRow === r.row) refreshOpenSheet();
   };
   if ($('#prYes')) $('#prYes').onclick = function () {
+    r = rowBy(r.row) || r; if (!S.printAsk) return;
     var m = Math.min(S.printAsk.n, r.needLabels), done = Math.max(r.labelledUnits, r.unitsShipped || 0, r.packed || 0) + m, left = r.received - done;
     S.printAsk = null; S.flow = { row: r.row, step: 'box', at: Date.now() };
     labelled(r, true, left > 0 ? m + ' marked as labelled, ' + left + ' still to print' : 'Labels printed – moved to Waiting to box', done);
@@ -920,21 +1170,23 @@ function bindProduct(r) {
     if (g === '' || Number(g) < 0 || Number(d) < 0) return toast('Enter the correct totals', true);
     if (Number(g) === r.received && Number(d || 0) === r.damaged) return toast('Nothing has changed');
     if (!confirm('Change received OK from ' + r.received + ' to ' + Number(g) + ' and damaged from ' + r.damaged + ' to ' + Number(d || 0) + '?')) return;
-    run('correctReceived', { row: r.row, asin: r.asin, received: g, damaged: d || 0, note: $('#fixNote').value, by: S.who }, 'Corrected. SAS sheet updated.').then(function () { loadBoard(true); });
+    save('correctReceived', { row: r.row, asin: r.asin, received: Number(g), damaged: Number(d || 0), note: $('#fixNote').value }, 'Corrected');
   };
   $('#setSave').onclick = function () {
-    run('saveProduct', { asin: r.asin, fnsku: (fn.value || '').trim().toUpperCase(), packSize: $('#setPack').value, packNote: $('#setNote').value, sku: $('#setSku').value, listing: $('#setListing').value, expiryRequired: $('#setExp').checked, dg: $('#setDg').checked, minShelfDays: $('#setShelf').value, prepCategory: $('#setPrep').value !== prepChoice(r) ? $('#setPrep').value : undefined, by: S.who }, 'Saved').then(function () { loadBoard(true); });
+    var code = (fn.value || '').trim().toUpperCase();
+    if (code && !/^[A-Z0-9]{10}$/.test(code)) return toast('An FNSKU is 10 letters/numbers, e.g. X002ABC123.', true);
+    save('saveProduct', { row: r.row, asin: r.asin, fnsku: code, packSize: $('#setPack').value, packNote: $('#setNote').value, sku: $('#setSku').value, listing: $('#setListing').value, expiryRequired: $('#setExp').checked, dg: $('#setDg').checked, minShelfDays: $('#setShelf').value, prepCategory: $('#setPrep').value !== prepChoice(r) ? $('#setPrep').value : undefined }, 'Settings saved');
   };
   document.querySelectorAll('[data-hide]').forEach(function (b) {
     b.onclick = function () {
       var reason = b.dataset.hide;
       if (!confirm('Hide "' + r.title + '" from the app (' + reason + ')? It stays on the SAS sheet.')) return;
-      run('hideRow', { row: r.row, asin: r.asin, reason: reason, by: S.who }, 'Hidden: ' + reason).then(function () { closeSheet(); loadBoard(true); });
+      closeSheet(); save('hideRow', { row: r.row, asin: r.asin, reason: reason }, 'Hidden: ' + reason);
     };
   });
   $('#issPhotoBtn').onclick = function () { pickPhotos(true).then(function (f) { if (!f.length) return; uploadFiles(f, 'issue', r.asin).then(function (ids) { issPhotos = issPhotos.concat(ids); $('#issPhotoList').innerHTML = issPhotos.map(function (id) { return '<img src="' + S.photoCache[id] + '">'; }).join(''); }); }); };
   $('#issSave').onclick = function () {
-    run('addIssue', { row: r.row, asin: r.asin, type: $('#issType').value, units: $('#issUnits').value, notes: $('#issNotes').value, photoIds: issPhotos, by: S.who }, 'Sent to the Issues list').then(function () { loadBoard(true); });
+    save('addIssue', { id: newId('I'), row: r.row, asin: r.asin, type: $('#issType').value, units: $('#issUnits').value, notes: $('#issNotes').value, photoIds: issPhotos }, 'Sent to the Issues list');
   };
   if ($('#amzPullOne')) $('#amzPullOne').onclick = function () { amzPullOne(r, false); };
   flowFocus(r);
@@ -1195,7 +1447,8 @@ function scannedForBox(raw, isFnsku, d) {
 function attachEan(row, ean) {
   var r = rowBy(row);
   if (!confirm('Save barcode ' + ean + ' as the EAN for:\n\n' + r.title + '\n\nOnly do this if you have checked it is the right product.')) return;
-  run('setEan', { row: r.row, asin: r.asin, ean: ean, by: S.who }, 'EAN saved to the SAS sheet').then(function () { return loadBoard(true); }).then(function () { openRow(row); });
+  save('setEan', { row: r.row, asin: r.asin, ean: ean }, 'EAN saved');
+  openRow(row);
 }
 
 /* ================================================================ boxes */
@@ -1231,7 +1484,7 @@ function toggleShipment(id, on) {
   if (on && bx && bx.lines.length && sb.some(function (o) { return o.lines.length && boxDg(o) !== boxDg(bx); }))
     return toast(boxDg(bx) ? 'This is a DG box. DG goes in its own shipment on paid shipping. Build the normal shipment first, or remove those boxes.'
       : 'The shipment has DG boxes. Normal boxes go in a separate shipment (Amazon partnered carrier).', true);
-  qsave('updateBox', { id: id, inShipment: on }, function () { if (bx) bx.inShipment = on; }, on ? 'Added to shipment' : 'Removed from shipment');
+  save('updateBox', { id: id, inShipment: on }, on ? 'Added to shipment' : 'Removed from shipment');
 }
 function shipmentBoxes() {
   return S.board.boxes.filter(function (b) { return b.inShipment && b.status !== 'Shipped'; }).sort(function (a, b) { return a.no - b.no; });
@@ -1373,6 +1626,7 @@ function amzOut(html) { var el = document.getElementById('amzSendOut'); if (el) 
 function sendToAmazon(force) {
   var d = S.ship || shipmentData();
   if (d.warn.length) return toast('Fix the problems at the top first', true);
+  if (OUT.length) return toast('Some changes are still being saved. Try again in a few seconds.', true);
   var btn = document.getElementById('amzSendBtn');
   if (!force && Date.now() - amzArmed > 8000) {   // two taps, so it is never sent by accident
     amzArmed = Date.now();
@@ -1699,20 +1953,16 @@ function shipAllInShipment() {
 /** DG boxes are named DG1, DG2… and count on their own. */
 function dgNo(b) { var m = String((b && b.note) || '').trim().match(/^DG ?(\d+)$/i); return m ? Number(m[1]) : 0; }
 function boxTag(b) { var t = dgNo(b) ? 'DG' + dgNo(b) : String(b.no); return t.length > 3 ? '<span style="font-size:' + (t.length > 5 ? 14 : 19) + 'px">' + t + '</span>' : t; }
-function newBox(dg) {
+function makeBox(dg) {
   var open = S.board.boxes.filter(function (b) { return b.status !== 'Shipped'; });
   var no = open.reduce(function (m, b) { var d = dgNo(b), n = d || b.no; return !!d !== !!dg || n > 999 ? m : Math.max(m, n); }, 0) + 1;   // same rule as the server
-  var name = dg ? 'DG' + no : '';
-  var tmp = 'tmp' + Date.now();
-  qsave('newBox', { by: S.who, dg: !!dg }, function () {
-    S.board.boxes.push({ id: tmp, no: no, created: '', weight: '', l: '', w: '', h: '', status: 'Packing', shippedAt: '', note: name, inShipment: false, lines: [] });
-  }, (dg ? 'DG box ' : 'Box ') + no + ' created – write ' + (name || no) + ' on the box').then(function (r) {
-    idMap[tmp] = r.id;
-    S.board.boxes.forEach(function (b) { if (b.id === tmp) { b.id = r.id; b.no = r.no; if (dg) b.note = 'DG' + r.no; } });
-    if (S.openBox === tmp) S.openBox = r.id;
-  });
-  openBox(tmp);
+  var id = newId('B');
+  save('newBox', { id: id, no: no, dg: !!dg }, (dg ? 'DG box ' : 'Box ') + no + ' created – write ' + (dg ? 'DG' : '') + no + ' on the box');
+  return id;
 }
+function newBox(dg) { openBox(makeBox(dg)); }
+/** From a product page: make the box and stay on the product, ready to press Add. */
+function newBoxHere(row, dg) { S.flow = { row: row, step: 'box', at: Date.now() }; makeBox(dg); }
 function boxBy(id) { var rid = realId(id); return S.board.boxes.filter(function (b) { return b.id === id || b.id === rid; })[0]; }
 function openBox(id) {
   S.openBox = id; S.openRow = null;
@@ -1782,23 +2032,18 @@ function openBox(id) {
     if (n > r.readyLoose) return toast('Only ' + r.readyLoose + ' labelled and waiting', true);
     if (n < r.readyLoose && !confirm('Only ' + n + ' of ' + r.readyLoose + ' labelled units are going in this box. ' + (r.readyLoose - n) + ' will be left out. Carry on?')) return;
     if (b.lines.length && boxDg(b) !== !!r.dg) return toast(r.dg ? 'This is dangerous goods (DG). DG must go in its own box – use a different box.' : 'This box has dangerous goods (DG). Normal products can\'t go in it – use a different box.', true);
-    var exp = ukDate($('#blExp').value), lid = 'tmpL' + Date.now();
+    var exp = ukDate($('#blExp').value);
     if (exp) { var sl = shelfCheck(r, exp); if (sl) return toast(sl, true); }
     S.boxPick = null;
-    qsave('addBoxLine', { boxId: b.id, row: r.row, asin: r.asin, units: n, expiry: exp, by: S.who }, function () {
-      b.lines.push({ id: lid, row: r.row, asin: r.asin, fnsku: r.fnsku, title: r.title, units: n, expiry: exp, dg: !!r.dg });
-      rowUnits(r.row, n);
-    }, 'Added').then(function (res) { if (res && res.id) idMap[lid] = res.id; });
+    save('addBoxLine', { id: newId('L'), boxId: b.id, row: r.row, asin: r.asin, units: n, expiry: exp }, 'Added');
   };
-  var save = function (status) {
+  var saveBox = function (status) {
     var num = Number($('#bxNo').value);
     if (num !== b.no && num > 999) return toast('Box numbers go up to 999. Put anything longer in the box name.', true);
     var f = { id: b.id, weight: $('#bxW').value, l: $('#bxL').value, w: $('#bxWi').value, h: $('#bxH').value, no: $('#bxNo').value, note: $('#bxName').value.trim(), status: status };
-    return qsave('updateBox', f, function () {
-      b.weight = f.weight; b.l = f.l; b.w = f.w; b.h = f.h; b.note = f.note; if (Number(f.no)) b.no = Number(f.no); if (status) b.status = status;
-    }, status === 'Ready' ? 'Box ready' : 'Saved');
+    save('updateBox', f, status === 'Ready' ? 'Box ready' : 'Saved');
   };
-  if ($('#bxSave')) $('#bxSave').onclick = function () { save(); };
+  if ($('#bxSave')) $('#bxSave').onclick = function () { saveBox(); };
   document.querySelectorAll('[data-size]').forEach(function (bt) { bt.onclick = function () {
     var z = sizes[Number(bt.dataset.size)]; $('#bxL').value = z.l; $('#bxWi').value = z.w; $('#bxH').value = z.h; toast('Size filled in – now add the weight'); var w = $('#bxW'); if (w) w.focus();
   }; });
@@ -1806,15 +2051,15 @@ function openBox(id) {
     var l = Number($('#bxL').value), w = Number($('#bxWi').value), hh = Number($('#bxH').value);
     if (!(l > 0 && w > 0 && hh > 0)) return toast('Type the length, width and height first', true);
     var name = prompt('Name for this box size (e.g. Large brown box):', l + '×' + w + '×' + hh); if (name === null) return;
-    run('saveBoxSizes', { sizes: sizes.concat([{ name: name, l: l, w: w, h: hh }]) }, 'Box size saved').then(function () { loadBoard(true); });
+    save('saveBoxSizes', { sizes: sizes.concat([{ name: name, l: l, w: w, h: hh }]) }, 'Box size saved');
   };
   if ($('#sizeEdit')) $('#sizeEdit').onclick = function () {
     var keep = sizes.filter(function (z) { return confirm('Keep "' + (z.name || '') + '" (' + z.l + '×' + z.w + '×' + z.h + ')? OK = keep, Cancel = remove'); });
-    if (keep.length !== sizes.length) run('saveBoxSizes', { sizes: keep }, 'Box sizes updated').then(function () { loadBoard(true); });
+    if (keep.length !== sizes.length) save('saveBoxSizes', { sizes: keep }, 'Box sizes updated');
   };
   if ($('#bxReady')) $('#bxReady').onclick = function () {
     if (!$('#bxW').value || !$('#bxL').value || !$('#bxWi').value || !$('#bxH').value) return toast('Add the weight and all three sizes first', true);
-    save('Ready');
+    saveBox('Ready');
   };
   if ($('#bxShipAdd')) $('#bxShipAdd').onclick = function () { toggleShipment(b.id, !b.inShipment); };
   if ($('#bxDel')) $('#bxDel').onclick = function () {
@@ -1822,10 +2067,7 @@ function openBox(id) {
     var msg = b.lines.length ? 'Delete ' + boxName(b) + ' and take out all ' + n + ' units (' + b.lines.length + ' product' + (b.lines.length === 1 ? '' : 's') + ')? They go back to Waiting to box.' : 'Delete ' + boxName(b) + '?';
     if (!confirm(msg)) return;
     closeSheet();
-    qsave('deleteBox', { id: b.id }, function () {
-      b.lines.forEach(function (l) { rowUnits(l.row, -l.units); });
-      S.board.boxes = S.board.boxes.filter(function (x) { return x !== b; });
-    }, 'Box deleted');
+    save('deleteBox', { id: b.id }, 'Box deleted');
   };
   if ($('#bxShip')) $('#bxShip').onchange = function () { var on = this.checked; closeSheet(); shipBox(b.id, on, on ? boxName(b) + ' shipped' : 'Back to open boxes'); };
 }
@@ -1853,24 +2095,36 @@ function openManualAdd(code) {
     $('#manTitleWrap').style.display = !r && /^B0[A-Z0-9]{8}$/.test(v) ? 'block' : 'none';
   };
   $('#manCode').oninput = look; look();
+  var manId = newId('M');   // one id per form, so pressing Add again after a dropped connection can't add it twice
   $('#manSave').onclick = function () {
-    var units = Number($('#manUnits').value);
+    var note = $('#manNote').value.trim(), units = Number($('#manUnits').value);
     if (!$('#manCode').value.trim()) return toast('Enter or scan the ASIN', true);
     if (!(units > 0)) return toast('Enter the quantity', true);
-    run('addManual', { code: $('#manCode').value.trim(), units: units, title: $('#manTitle').value.trim(), note: $('#manNote').value.trim() }, 'Added to To dispatch')
-      .then(function (res) { S.tab = 'house'; render(); openRow(res.row); });
+    var mb = $('#manSave'); mb.disabled = true; mb.textContent = 'Adding…';
+    run('addManual', { saveId: manId, code: $('#manCode').value.trim(), units: units, title: $('#manTitle').value.trim(), note: $('#manNote').value.trim() }, 'Added to To dispatch')
+      .then(function (res) {
+        var like = S.board.rows.filter(function (x) { return x.asin === res.asin; })[0], show = function () { S.tab = 'house'; render(); openRow(res.row); };
+        if (!like) return loadBoard(false, true).then(show);
+        eachBoard(function (bd) {   // a product the app knows: show it now, the full details follow
+          if (bd.rows.some(function (x) { return x.row === res.row; })) return;
+          var m = JSON.parse(JSON.stringify(like)), blank = { row: res.row, manual: true, title: res.title, qty: units, received: units, damaged: 0, packed: 0, boxedNotShipped: 0, unitsShipped: 0, loose: units, outstanding: 0, closed: true, autoClosed: false,
+            status: 'Added by hand', labelled: false, labelledUnits: 0, readyLoose: 0, needLabels: units, notes: note, supplier: 'Added by hand by ' + S.who, purchaseDate: nowUk(), cost: '', profit: '', roi: '', buyBox: '', totalCost: '', refund: '', expiry: '', receipts: [], hasOpenIssue: false, ageDays: 0 };
+          Object.keys(blank).forEach(function (k) { m[k] = blank[k]; }); bd.rows.push(m);
+        });
+        show(); refreshSoon();
+      }).catch(function () { if (mb) { mb.disabled = false; mb.textContent = 'Add to To dispatch'; } });
   };
 }
 /* ---------- compact "Add to box" on the product page ---------- */
 function compatBoxes(r) {
-  return S.board.boxes.filter(function (b) { return b.status !== 'Shipped' && (!b.lines.length || boxDg(b) === !!r.dg); })
+  return S.board.boxes.filter(function (b) { return b.status !== 'Shipped' && (b.lines.length ? boxDg(b) === !!r.dg : !dgNo(b) || !!r.dg); })
     .sort(function (a, b) { return a.no - b.no; });
 }
 function quickBoxHtml(r) {
   if (!isReadyToPack(r)) return '';
   var bs = compatBoxes(r);
   var h = '<div class="box"><h3>📦 Add to a box</h3>';
-  if (!bs.length) return h + '<div class="meta">No open ' + (r.dg ? 'DG ' : '') + 'boxes yet. <button class="btn small" onclick="closeSheet();S.tab=\'boxes\';render();newBox(' + !!r.dg + ')">+ New ' + (r.dg ? 'DG ' : '') + 'box</button></div></div>';
+  if (!bs.length) return h + '<div class="meta">No open ' + (r.dg ? 'DG ' : '') + 'boxes yet. <button class="btn small" onclick="newBoxHere(' + r.row + ',' + !!r.dg + ')">+ New ' + (r.dg ? 'DG ' : '') + 'box</button></div></div>';
   return h + '<div class="row" style="align-items:flex-end">' +
     '<div class="field" style="flex:2;min-width:140px"><label>Box</label><select id="qbBox">' + bs.map(function (b) { return '<option value="' + b.id + '">' + esc(boxName(b)) + (boxDg(b) ? ' (DG)' : '') + ' – ' + b.lines.reduce(function (t, l) { return t + l.units; }, 0) + ' units</option>'; }).join('') + '</select></div>' +
     '<div class="field" style="max-width:90px"><label>Units</label><input id="qbUnits" type="number" inputmode="numeric" min="1" value="' + r.readyLoose + '"></div>' +
@@ -1881,6 +2135,7 @@ function quickBoxHtml(r) {
 function bindQuickBox(r) {
   var bt = $('#qbAdd'); if (!bt) return;
   bt.onclick = function () {
+    r = rowBy(r.row) || r;
     var b = boxBy($('#qbBox').value), n = Math.floor(Number($('#qbUnits').value) || 0), exp = ukDate($('#qbExp').value);
     if (!b) return toast('Pick a box', true);
     if (n < 1) return toast('How many units?', true);
@@ -1888,33 +2143,22 @@ function bindQuickBox(r) {
     if (r.expiryRequired && !exp) return toast('Amazon needs a use-by date for this product', true);
     if (exp) { var sl = shelfCheck(r, exp); if (sl) return toast(sl, true); }
     if (b.lines.length && boxDg(b) !== !!r.dg) return toast('DG and normal products can\'t share a box', true);
-    var lid = 'tmpL' + Date.now();
-    qsave('addBoxLine', { boxId: b.id, row: r.row, asin: r.asin, units: n, expiry: exp, by: S.who }, function () {
-      b.lines.push({ id: lid, row: r.row, asin: r.asin, fnsku: r.fnsku, title: r.title, units: n, expiry: exp, dg: !!r.dg });
-      rowUnits(r.row, n);
-    }, 'Added ' + n + ' to ' + boxName(b)).then(function (res) { if (res && res.id) idMap[lid] = res.id; });
     // Done with this product: back to Inbound, ready for the next one.
-    S.flow = null; closeSheet(); S.tab = 'inbound'; render(); window.scrollTo(0, 0);
+    S.flow = null; closeSheet();
+    save('addBoxLine', { id: newId('L'), boxId: b.id, row: r.row, asin: r.asin, units: n, expiry: exp }, 'Added ' + n + ' to ' + boxName(b));
+    S.tab = 'inbound'; render(); window.scrollTo(0, 0);
     var q = $('#q'); if (q && !('ontouchstart' in window)) q.focus();
   };
 }
 /** total = how many units now have a label (left out: all of them) */
 function labelled(r, on, msg, total) {
   var a = { row: r.row, asin: r.asin, value: on }; if (on && total !== undefined) a.units = total;
-  return qsave('setLabelled', a, function () {
-    var out = Math.max(r.unitsShipped || 0, r.packed || 0);
-    r.labelledUnits = on ? (total !== undefined ? Math.min(r.received, total) : r.received) : Math.min(r.received, out);
-    r.labelled = on && r.received > 0 && r.labelledUnits >= r.received;
-    r.readyLoose = Math.max(0, Math.min(r.loose, r.labelledUnits - out));
-    r.needLabels = r.loose - r.readyLoose;
-  }, msg);
+  save('setLabelled', a, msg);
 }
 function isReadyToPack(r) { return r.readyLoose > 0 && onAmazon(r); }
 function delLine(id) {
   if (!confirm('Take this product out of the box?')) return;
-  qsave('deleteBoxLine', { id: realId(id) }, function () {
-    S.board.boxes.forEach(function (b) { b.lines = b.lines.filter(function (l) { if (l.id === id) { rowUnits(l.row, -l.units); return false; } return true; }); });
-  }, 'Removed');
+  save('deleteBoxLine', { id: id }, 'Removed');
 }
 function shipmentSummary(open) {
   var totals = {};
@@ -1940,11 +2184,7 @@ function shipmentSummary(open) {
 }
 function shipBox(id, on, msg) {
   var b = boxBy(id); if (!b) return;
-  return qsave('setBoxShipped', { id: id, shipped: on }, function () {
-    if ((b.status === 'Shipped') === on) return;
-    b.status = on ? 'Shipped' : 'Ready'; if (on) b.inShipment = false;
-    b.lines.forEach(function (l) { var r = rowBy(l.row); if (r) r.boxedNotShipped = Math.max(0, r.boxedNotShipped + (on ? -l.units : l.units)); });
-  }, msg || (on ? 'Marked shipped' : 'Unmarked'));
+  save('setBoxShipped', { id: id, shipped: on }, msg || (on ? 'Marked shipped' : 'Unmarked'));
 }
 
 /* ================================================================ issues */
@@ -1991,9 +2231,9 @@ function loadIssuePhotos() {
   });
 }
 function viewPhoto(id) { if (!S.photoCache[id]) return; showSheet('<div class="top"><div class="h">Photo</div><button class="btn small" onclick="closeSheet()">✕</button></div><div class="box"><img style="width:100%" src="' + S.photoCache[id] + '"></div>'); }
-function unhideRow(row) { run('unhideRow', { row: row }, 'Back in the app').then(function () { loadBoard(true); }); }
-function issueSet(id, status) { run('updateIssue', { id: id, status: status }, 'Updated').then(function () { loadBoard(true); }); }
-function issueResolve(id, outcome) { run('updateIssue', { id: id, status: 'Resolved', outcome: outcome }, 'Resolved').then(function () { loadBoard(true); }); }
+function unhideRow(row) { save('unhideRow', { row: row }, 'Coming back into the list'); }
+function issueSet(id, status) { save('updateIssue', { id: id, status: status }, 'Updated'); }
+function issueResolve(id, outcome) { save('updateIssue', { id: id, status: 'Resolved', outcome: outcome }, 'Resolved'); }
 function issueAction(id, sel) {
   var v = sel.value; sel.value = ''; if (!v) return;
   if (v === 'chasing') return issueSet(id, 'Chasing');
@@ -2008,22 +2248,24 @@ function issueAction(id, sel) {
     : (qty && n < qty ? 'On the SAS sheet, row ' + i.row + ' goes from ' + qty + ' to ' + (qty - n) + ' units, and a new row for the ' + n + ' written-off unit' + (n === 1 ? '' : 's') + ' is added at the bottom, marked Written off.'
       : 'On the SAS sheet, row ' + i.row + ' is marked Written off.');
   if (!confirm('Write off ' + n + ' unit' + (n === 1 ? '' : 's') + '?\n\n' + what)) return;
-  run('writeOff', { id: id, units: n }).then(function (res) { toast('Written off. ' + ((res && res.message) || '')); }).catch(function () {});
+  save('writeOff', { id: id, units: n, row: i.row }, 'Written off');
 }
 function issueNote(id) {
   var i = S.board.issues.filter(function (x) { return x.id === id; })[0];
   var n = prompt('Note (e.g. emailed supplier 12/12, case number)', i.notes || '');
   if (n === null) return;
-  run('updateIssue', { id: id, notes: n }, 'Saved').then(function () { loadBoard(true); });
+  save('updateIssue', { id: id, notes: n }, 'Note saved');
 }
 
 /* ================================================================ boot */
 localStorage.removeItem('lm_pin');   // old versions kept the PIN on the device
 // Show the last saved copy straight away, then quietly fetch the latest.
-if (S.tok && S.who) { try { var cached = JSON.parse(localStorage.getItem('lm_board') || 'null'); if (cached && cached.rows) S.board = cached; } catch (e) {} }
+if (S.tok && S.who) { try { var cached = JSON.parse(localStorage.getItem('lm_board') || 'null'); if (cached && cached.rows) S.base = cached; } catch (e) {} }
+outLoad();   // anything typed before the page was closed and not saved yet
+if (S.base) rebuildBoard();
 render();
+outPump();
 if (S.tok && S.who) loadBoard(!!S.board);
-setInterval(function () { if (S.tok && S.who && !S.mustChange && document.visibilityState === 'visible' && !$('.sheet') && busyCount === 0) loadBoard(true); }, 90000);
 </script>
 </body>
 </html>
