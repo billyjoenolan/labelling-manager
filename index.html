@@ -1555,7 +1555,9 @@ function shipmentData() {
     if (!b.weight) warn.push(boxName(b) + ' has no weight.');
     if (!(b.l && b.w && b.h)) warn.push(boxName(b) + ' has no size.');
     if (Number(b.weight) > 23) warn.push(boxName(b) + ' weighs over 23 kg (Amazon UK limit).');
-    if ([b.l, b.w, b.h].some(function (x) { return Number(x) > 63.5; })) warn.push(boxName(b) + ' has a side over 63.5 cm (Amazon UK limit).');
+    // Amazon UK: longest side up to 91.4 cm, the other two up to 63.5 cm. Bigger is allowed for oversize products, so this is a note and never blocks sending.
+    var sides = [b.l, b.w, b.h].map(Number).sort(function (x, y) { return y - x; });
+    if (sides[0] > 91.4 || sides[1] > 63.5) note.push(boxName(b) + ' (' + b.l + '×' + b.w + '×' + b.h + ' cm) is bigger than Amazon\'s normal box limit (91.4 × 63.5 × 63.5 cm). That is fine if the product inside is oversize.');
     b.lines.forEach(function (l) {
       var r = rowBy(l.row) || {};
       var sku = r.sku || (S.board.rows.filter(function (x) { return x.asin === l.asin && x.sku; })[0] || {}).sku || '';
