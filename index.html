@@ -98,6 +98,22 @@
   .gmist ul { margin:6px 0; padding-left:18px; }
   .card.bxready { background:#dcfce7; border-color:#16a34a; }
   .card.bxpacking { background:#fef3c7; border-color:#d97706; }
+  /* boxes drawn as cardboard boxes */
+  .bxgrid { padding:0 12px; display:grid; gap:10px; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  @media (min-width:640px) { .bxgrid { grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); } }
+  .card.bx { flex-direction:column; gap:6px; }
+  .card.bx .bxart { display:block; width:100%; max-width:190px; margin:0 auto; }
+  .card.bx .t { text-align:center; font-size:16px; }
+  .card.bx .meta { text-align:center; }
+  .card.bx .chips { justify-content:center; margin-top:0; }
+  .card.bx .btn { width:100%; margin-top:auto; }
+  .card .thumb .bxart { width:100%; }
+  .kgbar { height:10px; border-radius:999px; background:#e2e8f0; overflow:hidden; }
+  .kgbar i { display:block; height:100%; background:var(--ok); }
+  .kgbar.near i { background:#d97706; } .kgbar.over i { background:#dc2626; }
+  .kgtxt { font-size:13.5px; font-weight:700; margin-top:4px; }
+  .kgwarn { margin-top:5px; padding:7px 10px; border-radius:10px; font-weight:800; font-size:14px; border:1.5px solid #d97706; background:#fef3c7; color:#78350f; }
+  .kgwarn.over { border-color:#dc2626; background:#fee2e2; color:#991b1b; }
   .sectionhead { padding:14px 14px 8px; color:#334155; font-size:12px; text-transform:uppercase; letter-spacing:.06em; font-weight:800; display:flex; align-items:center; gap:8px; }
   .sectionhead .grow { flex:1; }
   /* sheets */
@@ -463,7 +479,7 @@ var LOCAL = {
   },
   addBoxLine: function (a, r) {
     var b = boxBy(a.boxId); if (!b || !r || b.lines.some(function (l) { return l.id === a.id; })) return;
-    b.lines.push({ id: a.id, row: r.row, asin: r.asin, fnsku: r.fnsku, title: r.title, units: a.units, expiry: a.expiry, dg: !!r.dg });
+    b.lines.push({ id: a.id, row: r.row, asin: r.asin, fnsku: r.fnsku, title: r.title, units: a.units, expiry: a.expiry, dg: !!r.dg, kg: r.kg || 0, cm: r.cm || 0 });
     boxUnits(r.row, a.units);
   },
   deleteBoxLine: function (a) {
@@ -1461,23 +1477,92 @@ function boxesHtml() {
   h += '<div class="sectionhead"><span class="grow">Boxes being packed (' + open.length + ')</span>' +
     '<button class="btn small primary" onclick="newBox(true)" style="background:#b45309">+ DG box</button><button class="btn small primary" onclick="newBox()">+ New box</button></div>';
   if (!open.length) h += '<div class="empty">No open boxes. Tap “New box”, write the number on the box, and add what goes in it.</div>';
-  h += '<div class="list">' + open.map(boxCard).join('') + '</div>';
+  h += '<div class="bxgrid">' + open.map(boxCard).join('') + '</div>';
   if (open.length) h += shipmentSummary(open);
   h += '<div class="sectionhead" style="margin-top:14px"><span class="grow">Shipped boxes (' + shipped.length + ')</span><button class="btn small" onclick="S.showShipped=!S.showShipped;render()">' + (S.showShipped ? 'Hide' : 'Show') + '</button></div>';
-  if (S.showShipped) h += '<div class="list">' + shipped.slice().reverse().map(boxCard).join('') + '</div>';
+  if (S.showShipped) h += '<div class="bxgrid">' + shipped.slice().reverse().map(boxCard).join('') + '</div>';
   return h;
 }
 function boxDg(b) { return b.lines.some(function (l) { return l.dg; }); }
+/* ---- box weights: Amazon's weight for each product x units, against Amazon UK's limits ----
+   Shipping and routing requirements (checked 30 Dec 2026): 23 kg a box, but a box holding ONE oversize unit may go up to 30 kg
+   (a single unit over 23 kg is always oversize). Warn only when a rule is broken, or while packing a mixed box close to 23 kg. */
+var BOX_MAX = 23, BOX_NEAR = 20, BOX_MAX_ONE = 30, BOX_CM = 63.5;
+function kg2(n) { return Math.round(n * 100) / 100; }
+function unitsInBox(b) { return b.lines.reduce(function (t, l) { return t + l.units; }, 0); }
+function lineKg(l) { var r = rowBy(l.row); return Number(l.kg) || Number(r && r.kg) || 0; }
+function lineCm(l) { var r = rowBy(l.row); return Number(l.cm) || Number(r && r.cm) || 0; }
+/** kg = what Amazon's weights add up to; missing = products in the box Amazon has no weight for (never counted as 0 without saying so). */
+function boxKg(b) {
+  var kg = 0, no = {};
+  b.lines.forEach(function (l) { var k = lineKg(l); if (k) kg += k * l.units; else no[l.asin] = 1; });
+  return { kg: kg2(kg), missing: Object.keys(no).length };
+}
+/** The most this box may weigh: 30 kg when it is one unit too heavy for a normal box, else 23 kg. */
+function kgMax(kg, units) { return units === 1 && kg > BOX_MAX ? BOX_MAX_ONE : BOX_MAX; }
+function kgLevel(kg, units) { return kg > kgMax(kg, units) ? 'over' : units !== 1 && kg >= BOX_NEAR ? 'near' : ''; }
+/** The weight to judge a box by: the scales once it is packed; while packing, the higher of the two (units may have gone in since). */
+function kgJudge(b) { var w = boxKg(b).kg, typed = Number(b.weight) || 0; return b.status !== 'Packing' && typed ? typed : Math.max(w, typed); }
+function kgWarn(kg, units, packed) {
+  var lv = kgLevel(kg, units); if (!lv || (packed && lv === 'near')) return '';
+  return '<div class="kgwarn ' + lv + '">' + (lv === 'near' ? '⚠ Nearly at the limit: ' + kg2(BOX_MAX - kg) + ' kg left'
+    : units === 1 ? '⛔ Over 30 kg. Amazon only takes this in its Heavy and Bulky programme.' : '⛔ Over the 23 kg limit by ' + kg2(kg - BOX_MAX) + ' kg') + '</div>';
+}
+function boxKgHtml(b, full) {
+  var w = boxKg(b), typed = Number(b.weight) || 0, top = kgJudge(b), units = unitsInBox(b), max = kgMax(top, units), packed = b.status !== 'Packing';
+  var lv = kgLevel(top, units); if (packed && lv === 'near') lv = '';
+  var noText = w.missing ? w.missing + ' product' + (w.missing === 1 ? ' has' : 's have') + ' no Amazon weight' : '';
+  return '<div class="kgbox"><div class="kgbar ' + lv + '"><i style="width:' + Math.min(100, top / max * 100) + '%"></i></div>' +
+    '<div class="kgtxt">' + (!b.lines.length ? 'Empty box' : w.missing && !w.kg ? 'Amazon weight not known' : (w.missing ? 'At least ' : '') + w.kg + ' of ' + max + ' kg') + '</div>' +
+    (noText && (full || w.kg) ? '<div class="meta" style="text-align:inherit;margin:0">' + noText + '</div>' : '') +
+    (typed ? '<div class="meta" style="text-align:inherit;margin:0">Weight typed in: ' + esc(b.weight) + ' kg</div>' : '') +
+    (full ? '<div class="meta" style="margin:0">Added up from Amazon\'s weight for each product. The box and packing add a bit more.</div>' : '') +
+    (b.status === 'Shipped' ? '' : kgWarn(top, units, packed)) + '</div>';
+}
+/** What the box would weigh with n more of this product. */
+function kgWith(b, r, n) {
+  var w = boxKg(b), k = Number(r.kg) || 0;
+  return { kg: kg2(w.kg + k * n), known: !!k, missing: w.missing, units: unitsInBox(b) + n };
+}
+function kgWithHtml(b, r, n) {
+  if (!b || !r || !(n > 0)) return '';
+  var w = kgWith(b, r, n);
+  return '<div class="kgtxt" style="margin:6px 0 0">' + (w.known ? esc(boxName(b)) + ' would weigh ' + (w.missing ? 'at least ' : '') + w.kg + ' of ' + kgMax(w.kg, w.units) + ' kg' : 'Amazon has no weight for this product, so the box total won\'t include it') + '</div>' + kgWarn(w.kg, w.units);
+}
+function kgAdded(b, r, n) { var w = kgWith(b, r, n), lv = kgLevel(w.kg, w.units), m = kgMax(w.kg, w.units); return lv ? (lv === 'over' ? ' ⛔ ' : ' ⚠ ') + boxName(b) + ' is now ' + w.kg + ' kg' + (lv === 'over' ? ', over the ' + m + ' kg limit' : ' (limit ' + m + ' kg)') : ''; }
+/** Amazon UK: no side over 63.5 cm, unless the box holds one unit that is itself longer than 63.5 cm. '' = nothing to say. */
+function boxSizeNote(b) {
+  var top = Math.max(Number(b.l) || 0, Number(b.w) || 0, Number(b.h) || 0);
+  if (top <= BOX_CM || !b.lines.length) return '';
+  var is = boxName(b) + ' is ' + top + ' cm long. ', big = b.lines.some(function (l) { return lineCm(l) > BOX_CM; });
+  if (big) return unitsInBox(b) === 1 ? '' : is + 'Amazon allows over 63.5 cm for one oversize item in its own box, and this box has ' + unitsInBox(b) + ' units.';
+  if (b.lines.some(function (l) { return !lineCm(l); })) return is + 'Amazon only allows over 63.5 cm for an oversize item, and it has no size for a product in this box. If the product is longer than 63.5 cm, ignore this.';
+  return is + 'Amazon\'s limit is 63.5 cm, and nothing in this box is longer than that. Amazon may refuse it or charge a fee.';
+}
+/** The box as a cardboard box with its number written on it: flaps open while packing, taped shut when ready or shipped. */
+function boxArt(b) {
+  var t = dgNo(b) ? 'DG' + dgNo(b) : String(b.no), open = b.status !== 'Ready' && b.status !== 'Shipped';
+  var size = t.length < 3 ? 60 : t.length === 3 ? 43 : t.length === 4 ? 38 : t.length === 5 ? 31 : 26;
+  var p = function (pts, fill) { return '<polygon points="' + pts + '" fill="' + fill + '" stroke="#7a5230" stroke-width="2" stroke-linejoin="round"/>'; };
+  return '<svg class="bxart" viewBox="0 0 176 138" role="img" aria-label="Box ' + esc(t) + '">' +
+    (open ? p('46,34 156,34 150,8 52,8', '#c99a63') + p('16,58 126,58 156,34 46,34', '#6b4423') + p('16,58 46,34 30,22 3,44', '#dcb27c') + p('126,58 156,34 173,46 145,70', '#dcb27c')
+      : p('16,58 126,58 156,34 46,34', '#e2bb88')) +
+    p('126,58 156,34 156,108 126,133', '#b5834d') + (open ? p('126,58 156,34 173,46 145,70', '#dcb27c') : '') +
+    p('16,58 126,58 126,133 16,133', '#d2a26a') +
+    (open ? '' : '<polygon points="63,58 79,58 109,34 93,34" fill="#f3e3c3" opacity=".9"/><rect x="63" y="58" width="16" height="13" fill="#f3e3c3" opacity=".9"/>') +
+    '<text x="71" y="' + (98 + size * 0.35) + '" text-anchor="middle" font-size="' + size + '" font-weight="800" fill="#1f1308" font-family="\'Marker Felt\',\'Segoe Print\',\'Comic Sans MS\',\'Inter\',sans-serif">' + esc(t) + '</text></svg>';
+}
 function boxCard(b) {
   var units = b.lines.reduce(function (s, l) { return s + l.units; }, 0);
   var dims = (b.l && b.w && b.h) ? b.l + '×' + b.w + '×' + b.h + ' cm' : 'no size';
   var chip = b.status === 'Shipped' ? '<span class="chip">Shipped ' + esc(b.shippedAt) + '</span>' : (b.status === 'Ready' ? '<span class="chip ok">Ready</span>' : '<span class="chip warn">Packing</span>');
   var tint = b.status === 'Ready' ? ' bxready' : b.status === 'Shipped' ? '' : ' bxpacking';
-  return '<div class="card' + tint + '" onclick="openBox(\'' + b.id + '\')"><div class="thumb" style="font-size:26px;font-weight:800;color:#344054">' + boxTag(b) + '</div><div class="body">' +
-    '<div class="t">' + esc(boxName(b)) + '</div><div class="meta">' + b.lines.length + ' products · ' + units + ' units · ' + (b.weight ? b.weight + ' kg' : 'no weight') + ' · ' + dims + '</div>' +
+  return '<div class="card bx' + tint + '" onclick="openBox(\'' + b.id + '\')">' + boxArt(b) +
+    '<div class="t">' + esc(boxName(b)) + '</div><div class="meta">' + b.lines.length + ' product' + (b.lines.length === 1 ? '' : 's') + ' · ' + units + ' unit' + (units === 1 ? '' : 's') + '<br>' + dims + '</div>' +
+    boxKgHtml(b) +
     '<div class="chips">' + chip + (boxDg(b) ? '<span class="chip bad">⚠ DG box – paid shipping</span>' : '') + (b.inShipment ? '<span class="chip ship">📤 In shipment</span>' : '') + '</div>' +
-    (b.status === 'Shipped' ? '' : '<div class="row" style="margin-top:8px"><button class="btn small ' + (b.inShipment ? '' : 'shipadd') + '" onclick="event.stopPropagation();toggleShipment(\'' + b.id + '\',' + !b.inShipment + ')">' +
-      (b.inShipment ? '✕ Remove from shipment' : '➕ Add box to shipment') + '</button></div>') + '</div></div>';
+    (b.status === 'Shipped' ? '' : '<button class="btn small ' + (b.inShipment ? '' : 'shipadd') + '" onclick="event.stopPropagation();toggleShipment(\'' + b.id + '\',' + !b.inShipment + ')">' +
+      (b.inShipment ? '✕ Remove from shipment' : '➕ Add box to shipment') + '</button>') + '</div>';
 }
 function toggleShipment(id, on) {
   var bx = boxBy(id), sb = shipmentBoxes();
@@ -1537,7 +1622,7 @@ function shipmentPanel(open) {
   var body = sb.length
     ? '<div class="list">' + sb.map(function (b) {
         var n = b.lines.reduce(function (u, l) { return u + l.units; }, 0);
-        return '<div class="card"><div class="thumb" style="font-size:26px;font-weight:800;color:#6d28d9">' + boxTag(b) + '</div><div class="body"><div class="t">' + esc(boxName(b)) + '</div>' +
+        return '<div class="card"><div class="thumb">' + boxArt(b) + '</div><div class="body"><div class="t">' + esc(boxName(b)) + '</div>' +
           '<div class="meta">' + b.lines.length + ' products · ' + n + ' units · ' + (b.weight ? b.weight + ' kg' : '<b style="color:var(--bad)">no weight</b>') + ' · ' + (b.l && b.w && b.h ? b.l + '×' + b.w + '×' + b.h + ' cm' : '<b style="color:var(--bad)">no size</b>') + '</div>' +
           '<div class="row" style="margin-top:8px"><button class="btn small" onclick="toggleShipment(\'' + b.id + '\',false)">✕ Remove</button></div></div></div>';
       }).join('') + '</div><div style="padding:0 12px 14px"><button class="btn primary" style="width:100%;font-size:17px" onclick="buildShipment()">📦 Build shipment (' + sb.length + ' box' + (sb.length === 1 ? '' : 'es') + ')</button></div>'
@@ -1554,10 +1639,10 @@ function shipmentData() {
     if (bi === 0 && sb.length && sb.every(boxDg)) note.push('DG shipment: Amazon may send it to a different warehouse. Choose the carrier in Send to Amazon as usual.');
     if (!b.weight) warn.push(boxName(b) + ' has no weight.');
     if (!(b.l && b.w && b.h)) warn.push(boxName(b) + ' has no size.');
-    if (Number(b.weight) > 23) warn.push(boxName(b) + ' weighs over 23 kg (Amazon UK limit).');
-    // Amazon UK: longest side up to 91.4 cm, the other two up to 63.5 cm. Bigger is allowed for oversize products, so this is a note and never blocks sending.
-    var sides = [b.l, b.w, b.h].map(Number).sort(function (x, y) { return y - x; });
-    if (sides[0] > 91.4 || sides[1] > 63.5) note.push(boxName(b) + ' (' + b.l + '×' + b.w + '×' + b.h + ' cm) is bigger than Amazon\'s normal box limit (91.4 × 63.5 × 63.5 cm). That is fine if the product inside is oversize.');
+    var typed = Number(b.weight) || 0, units = unitsInBox(b), est = boxKg(b).kg;
+    if (kgLevel(typed, units) === 'over') warn.push(boxName(b) + ' weighs over ' + kgMax(typed, units) + ' kg (Amazon UK limit' + (units === 1 ? ' for one oversize item' : '') + ').');
+    else if (b.status === 'Packing' && kgLevel(est, units) === 'over') note.push(boxName(b) + ': Amazon\'s own product weights add up to ' + est + ' kg, over the ' + kgMax(est, units) + ' kg limit. Check it on the scales.');
+    var size = boxSizeNote(b); if (size) note.push(size);   // a note: never blocks sending
     b.lines.forEach(function (l) {
       var r = rowBy(l.row) || {};
       var sku = r.sku || (S.board.rows.filter(function (x) { return x.asin === l.asin && x.sku; })[0] || {}).sku || '';
@@ -1998,11 +2083,11 @@ function openBox(id) {
   var shipped = b.status === 'Shipped';
   var h = '<div class="top"><div class="h">' + esc(boxName(b)) + '</div><button class="btn small" onclick="closeSheet()">✕</button></div>';
   if (boxDg(b)) h += '<div class="notice warn"><b>⚠ Dangerous goods (DG) box</b><br>Only DG products can go in this box. It ships in its own shipment on paid shipping, not the Amazon partnered carrier.</div>';
-  h += '<div class="box"><h3>In this box</h3>' + (b.lines.length ? '<table class="sum"><tr><th>Product</th><th>Units</th><th>Expiry</th><th></th></tr>' +
+  h += '<div class="box"><h3>In this box</h3>' + (b.lines.length ? '<div style="margin-bottom:12px">' + boxKgHtml(b, true) + '</div>' : '') + (b.lines.length ? '<table class="sum"><tr><th>Product</th><th>Units</th><th>Expiry</th><th></th></tr>' +
     b.lines.map(function (l) {
       var lr = rowBy(l.row), left = lr ? lr.readyLoose : 0;
       return '<tr><td>' + esc(l.title) + '<div class="meta">' + esc(l.fnsku || l.asin) + '</div>' +
-        (left && !shipped ? '<div class="short">⚠ ' + left + ' more labelled unit' + (left === 1 ? '' : 's') + ' still to box</div>' : '') + '</td><td><b>' + l.units + '</b></td><td>' + esc(l.expiry || '–') + '</td><td>' +
+        (left && !shipped ? '<div class="short">⚠ ' + left + ' more labelled unit' + (left === 1 ? '' : 's') + ' still to box</div>' : '') + '</td><td><b>' + l.units + '</b><div class="meta" style="white-space:nowrap">' + (lineKg(l) ? kg2(lineKg(l) * l.units) + ' kg' : 'no weight') + '</div></td><td>' + esc(l.expiry || '–') + '</td><td>' +
         (shipped ? '' : '<button class="btn small bad" onclick="delLine(\'' + l.id + '\')">✕</button>') + '</td></tr>';
     }).join('') + '</table>' : '<div class="meta">Empty.</div>') + '</div>';
   if (!shipped) {
@@ -2048,6 +2133,7 @@ function openBox(id) {
     el.innerHTML = !n ? '' : n === r.readyLoose ? '<div class="okline">✓ All ' + r.readyLoose + ' labelled units</div>'
       : n < r.readyLoose ? '<div class="short">⚠ Only ' + n + ' of ' + r.readyLoose + ' – ' + (r.readyLoose - n) + ' labelled unit' + (r.readyLoose - n === 1 ? '' : 's') + ' will be left out</div>'
       : '<div class="short" style="background:#fee2e2;color:#991b1b;border-color:#dc2626">✕ Only ' + r.readyLoose + ' are labelled and waiting</div>';
+    el.innerHTML += kgWithHtml(b, r, n);
   };
   if ($('#blUnits')) { $('#blUnits').oninput = check; check(); }
   var add = $('#blAdd');
@@ -2063,7 +2149,7 @@ function openBox(id) {
     var exp = ukDate($('#blExp').value);
     if (exp) { var sl = shelfCheck(r, exp); if (sl) return toast(sl, true); }
     S.boxPick = null;
-    save('addBoxLine', { id: newId('L'), boxId: b.id, row: r.row, asin: r.asin, units: n, expiry: exp }, 'Added');
+    save('addBoxLine', { id: newId('L'), boxId: b.id, row: r.row, asin: r.asin, units: n, expiry: exp }, 'Added.' + kgAdded(b, r, n));
   };
   var saveBox = function (status) {
     var num = Number($('#bxNo').value);
@@ -2157,12 +2243,14 @@ function quickBoxHtml(r) {
     '<div class="field" style="flex:2;min-width:140px"><label>Box</label><select id="qbBox">' + bs.map(function (b) { return '<option value="' + b.id + '"' + (b.id === S.qbPick ? ' selected' : '') + '>' + esc(boxName(b)) + (b.note && !dgNo(b) && String(b.note).indexOf(b.no) < 0 ? ' (no. ' + b.no + ')' : '') + (boxDg(b) ? ' (DG)' : '') + ' – ' + b.lines.reduce(function (t, l) { return t + l.units; }, 0) + ' units</option>'; }).join('') + '</select></div>' +
     '<div class="field" style="max-width:90px"><label>Units</label><input id="qbUnits" type="number" inputmode="numeric" min="1" value="' + r.readyLoose + '"></div>' +
     '<div class="field" style="flex:1;min-width:140px"><label>Use-by' + (r.expiryRequired ? ' <b style="color:var(--bad)">*</b>' : '') + '</label><input id="qbExp" type="date" value="' + isoDay(r.expiry) + '">' + rndTick('qbExp') + '</div>' +
-    '<button class="btn ok" id="qbAdd" style="margin-bottom:10px">Add</button></div>' +
+    '<button class="btn ok" id="qbAdd" style="margin-bottom:10px">Add</button></div><div id="qbKg" style="margin-bottom:8px"></div>' +
     '<div class="meta">' + r.readyLoose + ' labelled unit' + (r.readyLoose === 1 ? '' : 's') + ' ready. Use-by must leave at least ' + (r.minShelfDays || 90) + ' days.</div>' + newBoxForm(r, false) + '</div>';
 }
 function bindQuickBox(r) {
   bindNewBox(r);
   var bt = $('#qbAdd'); if (!bt) return;
+  var showKg = function () { $('#qbKg').innerHTML = kgWithHtml(boxBy($('#qbBox').value), rowBy(r.row) || r, Math.floor(Number($('#qbUnits').value) || 0)); };
+  $('#qbUnits').addEventListener('input', showKg); $('#qbBox').addEventListener('change', showKg); showKg();
   bt.onclick = function () {
     r = rowBy(r.row) || r;
     var b = boxBy($('#qbBox').value), n = Math.floor(Number($('#qbUnits').value) || 0), exp = ukDate($('#qbExp').value);
@@ -2174,7 +2262,7 @@ function bindQuickBox(r) {
     if (b.lines.length && boxDg(b) !== !!r.dg) return toast('DG and normal products can\'t share a box', true);
     // Done with this product: back to Inbound, ready for the next one.
     S.flow = null; closeSheet();
-    save('addBoxLine', { id: newId('L'), boxId: b.id, row: r.row, asin: r.asin, units: n, expiry: exp }, 'Added ' + n + ' to ' + boxName(b));
+    save('addBoxLine', { id: newId('L'), boxId: b.id, row: r.row, asin: r.asin, units: n, expiry: exp }, 'Added ' + n + ' to ' + boxName(b) + '.' + kgAdded(b, r, n));
     S.tab = 'inbound'; render(); window.scrollTo(0, 0);
     var q = $('#q'); if (q && !('ontouchstart' in window)) q.focus();
   };
